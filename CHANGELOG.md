@@ -1,5 +1,9 @@
 # Service Bus Viewer Version History
 
+## 1.3.0 (2026-11-28)
+
+- **Added** a **Save as file** action to download received, peeked, and dead-letter messages as full JSON.
+
 ## 1.2.2 (2026-11-19)
 
 - **Changed:** Updated the backend, AppHost, and test projects to .NET 11, and moved the container runtime and CI SDK to .NET 11.

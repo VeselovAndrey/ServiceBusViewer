@@ -124,6 +124,9 @@ jobs:
       - name: Build native desktop bundle
         working-directory: src/ServiceBusViewer.Desktop
         shell: bash
+        env:
+          # Both packaging commands inherit this .NET SDK property for backend publish.
+          IncludeSourceRevisionInInformationalVersion: 'false'
         run: |
           if [[ "${{ matrix.platform }}" == "linux" ]]; then
             npm run package:deb
