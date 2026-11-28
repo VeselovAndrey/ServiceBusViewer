@@ -2,7 +2,7 @@
 
 ## 1.3.0 (2026-11-28)
 
-- **Added** a **Save as file** action to download received, peeked, and dead-letter messages as full JSON.
+- **Added** **Save as file** to download received, peeked, and dead-letter messages as full JSON, and **Load from file** to replace the send draft with a saved JSON message for review and editing before sending.
 
 ## 1.2.2 (2026-11-19)
 
