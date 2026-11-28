@@ -210,3 +210,76 @@ export function parseSendWindowJson(text: string): SendWindowJsonImportResult {
 		return { ok: false, error: message };
 	}
 }
+
+export type SendWindowJsonFileImportResult =
+	| {
+		ok: true;
+		value: {
+			body: string;
+			properties: Partial<SendMessagePropertiesDto>;
+			applicationProperties: ApplicationPropertyInputDto[];
+			skippedApplicationProperties: number;
+		};
+	}
+	| { ok: false; error: string };
+
+export function parseSendWindowJsonFile(text: string): SendWindowJsonFileImportResult {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		return { ok: false, error: 'The selected file does not contain valid JSON.' };
+	}
+
+	if (!isRecord(parsed)) {
+		return { ok: false, error: 'The JSON file must contain an object with message fields.' };
+	}
+
+	const { body, properties: rawProperties, applicationProperties: rawApplicationProperties } = parsed;
+	if (typeof body !== 'string') {
+		return { ok: false, error: "The 'body' field must be a string." };
+	}
+	if (!isRecord(rawProperties)) {
+		return { ok: false, error: "'properties' must be an object." };
+	}
+	if (rawApplicationProperties !== null && !isRecord(rawApplicationProperties)) {
+		return { ok: false, error: "'applicationProperties' must be an object or null." };
+	}
+
+	const properties: Partial<SendMessagePropertiesDto> = {};
+	try {
+		for (const key of supportedPropertyKeys) {
+			const value = parseStringProperty(rawProperties, key);
+			if (value !== undefined) {
+				properties[key] = value;
+			}
+		}
+	} catch (error: unknown) {
+		return {
+			ok: false,
+			error: error instanceof Error ? error.message : 'The JSON file contains invalid message properties.',
+		};
+	}
+
+	const applicationProperties: ApplicationPropertyInputDto[] = [];
+	let skippedApplicationProperties = 0;
+	for (const [key, entry] of Object.entries(rawApplicationProperties ?? {})) {
+		if (!isRecord(entry) || typeof entry.type !== 'string' || !('value' in entry)) {
+			return { ok: false, error: `Application property '${key}' must be an object with a type and value.` };
+		}
+
+		const { type, value } = entry;
+		if (
+			key === 'Diagnostic-Id' ||
+			!applicationPropertyTypeNames.has(type) ||
+			!(typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value))
+		) {
+			skippedApplicationProperties++;
+			continue;
+		}
+
+		applicationProperties.push({ key, type: type as ApplicationPropertyType, value: toSendValue(value) });
+	}
+
+	return { ok: true, value: { body, properties, applicationProperties, skippedApplicationProperties } };
+}

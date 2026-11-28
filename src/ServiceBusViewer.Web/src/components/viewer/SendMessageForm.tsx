@@ -3,7 +3,7 @@ import { Alert } from '../common/Alert';
 import { serviceBusApi } from '../../api/serviceBusApi';
 import { useStoredBoolean } from '../../hooks/useStoredBoolean';
 import { cx } from '../../lib/cx';
-import { parseSendWindowJson } from '../../lib/sendWindowJsonImport';
+import { parseSendWindowJson, parseSendWindowJsonFile } from '../../lib/sendWindowJsonImport';
 import type {
 	ApplicationPropertyInputDto,
 	ApplicationPropertyType,
@@ -102,9 +102,11 @@ export function SendMessageForm({
 	const contentTypeContainerRef = useRef<HTMLDivElement | null>(null);
 	const collapseToggleRef = useRef<HTMLButtonElement | null>(null);
 	const formContentRef = useRef<HTMLDivElement | null>(null);
+	const loadFileInputRef = useRef<HTMLInputElement | null>(null);
+	const [isLoadingFile, setIsLoadingFile] = useState(false);
 	const [duplicateDetection, setDuplicateDetection] = useState<boolean | null>(null);
 	const [loadJsonStatus, setLoadJsonStatus] = useState<{
-		kind: 'error';
+		kind: 'error' | 'notice';
 		message: string;
 	} | null>(null);
 	const [loadJsonStatusFading, setLoadJsonStatusFading] = useState(false);
@@ -157,9 +159,9 @@ export function SendMessageForm({
 		setLoadJsonStatusFading(false);
 	};
 
-	const showLoadJsonError = (message: string) => {
+	const showLoadJsonStatus = (kind: 'error' | 'notice', message: string) => {
 		clearLoadJsonStatusTimers();
-		setLoadJsonStatus({ kind: 'error', message });
+		setLoadJsonStatus({ kind, message });
 		setLoadJsonStatusFading(false);
 		loadJsonStatusTimerRef.current = window.setTimeout(() => {
 			loadJsonStatusTimerRef.current = null;
@@ -171,6 +173,8 @@ export function SendMessageForm({
 			}, 500);
 		}, 5000);
 	};
+
+	const showLoadJsonError = (message: string) => showLoadJsonStatus('error', message);
 
 	useEffect(() => {
 		return () => {
@@ -423,6 +427,49 @@ export function SendMessageForm({
 		showPasteStatus('success');
 	};
 
+	const handleLoadFile = async (event: ChangeEvent<HTMLInputElement>) => {
+		const input = event.currentTarget;
+		const file = input.files?.[0];
+		if (!file) {
+			return;
+		}
+
+		setIsLoadingFile(true);
+		clearLoadJsonStatus();
+		try {
+			const result = parseSendWindowJsonFile(await file.text());
+			if (loadFileInputRef.current !== input) {
+				return;
+			}
+			if (!result.ok) {
+				showLoadJsonError(result.error);
+				return;
+			}
+
+			const { body, properties, applicationProperties, skippedApplicationProperties } = result.value;
+			setMessageBody(body);
+			setMessageProperties({ ...emptyProperties, ...properties });
+			setApplicationProperties(applicationProperties);
+			setContentTypeFilter('');
+			setIsContentTypeMenuOpen(false);
+			setDuplicateDetectionArmed(Boolean(properties.messageId));
+
+			if (skippedApplicationProperties > 0) {
+				const noun = skippedApplicationProperties === 1 ? 'property' : 'properties';
+				showLoadJsonStatus('notice', `Skipped ${skippedApplicationProperties} application ${noun} that cannot be edited as text.`);
+			}
+		} catch {
+			if (loadFileInputRef.current === input) {
+				showLoadJsonError('The selected file could not be read.');
+			}
+		} finally {
+			input.value = '';
+			if (loadFileInputRef.current === input) {
+				setIsLoadingFile(false);
+			}
+		}
+	};
+
 	return (
 		<section className="mb-6 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-200/40 dark:border-slate-800 dark:bg-slate-900 dark:shadow-black/20">
 			<div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/80 px-4 py-3 dark:border-slate-800 dark:bg-slate-950/40">
@@ -432,9 +479,12 @@ export function SendMessageForm({
 				<div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
 					{isOpen && loadJsonStatus ? (
 						<span
-							role="alert"
+							role={loadJsonStatus.kind === 'error' ? 'alert' : 'status'}
 							className={cx(
-								'max-w-full truncate text-xs font-medium text-rose-700 transition-opacity duration-500 dark:text-rose-300',
+								'max-w-full text-xs font-medium transition-opacity duration-500',
+								loadJsonStatus.kind === 'error'
+									? 'text-rose-700 dark:text-rose-300'
+									: 'text-amber-700 dark:text-amber-300',
 								loadJsonStatusFading && 'opacity-0',
 							)}
 						>
@@ -463,6 +513,22 @@ export function SendMessageForm({
 							: pasteStatus === 'invalid'
 								? 'Not valid JSON'
 								: 'Paste From Clipboard'}
+					</button>
+					<input
+						ref={loadFileInputRef}
+						type="file"
+						accept="application/json,.json"
+						hidden
+						onChange={(event) => void handleLoadFile(event)}
+					/>
+					<button
+						type="button"
+						disabled={!isOpen || isLoadingFile}
+						className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[0.6875rem] font-medium text-slate-500 transition hover:border-slate-300 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-700 dark:hover:text-white"
+						onClick={() => loadFileInputRef.current?.click()}
+					>
+						<span className="material-icons-round text-sm" aria-hidden="true">upload_file</span>
+						Load from file
 					</button>
 					<button
 						type="button"
