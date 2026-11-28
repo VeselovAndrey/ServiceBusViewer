@@ -4,6 +4,7 @@ import { serviceBusApi } from '../api/serviceBusApi';
 import { Alert } from '../components/common/Alert';
 import { CopyFullMessageButton } from '../components/common/CopyFullMessageButton';
 import { JsonMessageBody } from '../components/common/JsonMessageBody';
+import { SaveMessageButton } from '../components/common/SaveMessageButton';
 import { EntitySidebar } from '../components/entities/EntitySidebar';
 import { AppLayout } from '../components/layout/AppLayout';
 import { DropAllConfirmPrompt, DropSingleConfirmPrompt } from '../components/viewer/DropPrompts';
@@ -1365,11 +1366,12 @@ export function ViewerPage() {
 									<h2 className="text-xs font-bold uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">
 										Last Received Message
 									</h2>
-									<div className="flex items-center gap-2">
+									<div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
 										<CopyFullMessageButton
 											message={currentViewer?.displayedMessage ?? null}
 											disabled={!currentViewer?.displayedMessage}
 										/>
+										<SaveMessageButton message={currentViewer?.displayedMessage} />
 										<button
 											type="button"
 											aria-label="Clear last received message"
@@ -1734,6 +1736,7 @@ export function ViewerPage() {
 																<td className="px-4 py-3">
 																	<div className="flex items-center justify-end gap-2">
 																		<CopyFullMessageButton message={message} />
+																		<SaveMessageButton message={message} />
 																		{deadLetterMode ? (
 																			<RepublishStrategyMenu
 																				align="right"

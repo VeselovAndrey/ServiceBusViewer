@@ -106,6 +106,10 @@ Tabs that share the same browser cookie jar also share the same Service Bus View
 
 ## Version history
 
+## 1.3.0 (2026-11-28)
+
+- **Added** a **Save as file** action to download received, peeked, and dead-letter messages as full JSON.
+
 ## 1.2.2 (2026-11-19)
 
 - **Changed:** Updated the backend, AppHost, and test projects to .NET 11, and moved the container runtime and CI SDK to .NET 11.
@@ -116,10 +120,6 @@ Tabs that share the same browser cookie jar also share the same Service Bus View
 
 - **Added:** GitHub-generated release notes and VirusTotal report links with scan status for each download.
 - **Fixed:** Releases include the Ubuntu 24.04 amd64 `.deb` installer alongside the desktop archives.
-
-## 1.2.0 (2026-11-11)
-
-- **Added:** Electron desktop application (Windows and Linux).
 
 See the [full changelog](CHANGELOG.md) for the complete version history.
 
