@@ -101,7 +101,7 @@ export function getViewerEntityMeta(viewer: ViewerState): {
     return {
       icon: 'view_headline',
       subtitle:
-        'Select a queue or subscription from the left sidebar to load messages.',
+        'Select an entity from the left sidebar to load messages.',
       typeLabel: 'Queue',
     };
   }
@@ -117,7 +117,7 @@ export function getViewerEntityMeta(viewer: ViewerState): {
   if (isTopic) {
     return {
       icon: 'share',
-      subtitle: 'Topic publishing surface',
+      subtitle: 'Browse messages scheduled on this topic',
       typeLabel: 'Topic',
     };
   }

@@ -225,7 +225,8 @@ public sealed class ViewerMessageServiceTests
 				Subject: null,
 				DeadLetterReason: null,
 				DeadLetterSource: null,
-				DeadLetterErrorDescription: null),
+				DeadLetterErrorDescription: null,
+				State: ReceivedMessageState.Active),
 			ApplicationProperties: new Dictionary<string, object>());
 
 	[Fact]
