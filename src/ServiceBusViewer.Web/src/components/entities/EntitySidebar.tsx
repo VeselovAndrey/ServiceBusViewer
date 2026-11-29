@@ -203,6 +203,7 @@ export function EntitySidebar({
             <div className="space-y-1">
               {topics.map((topic) => {
                 const isActiveTopic = entityName === topic.name && !topicName;
+                const topicKey = getEntityKey(topic);
                 const topicSubscriptions = subscriptions.filter(
                   (subscription) => subscription.topicName === topic.name,
                 );
@@ -214,26 +215,32 @@ export function EntitySidebar({
                 );
 
                 return (
-                  <div key={getEntityKey(topic)} className="rounded">
+                  <div key={topicKey} className="rounded">
                     <div
                       className={cx(
                         'flex items-stretch justify-between gap-0.5 rounded text-sm transition',
                         isActiveTopic ? 'bg-brand-50 dark:bg-brand-500/20' : 'hover:bg-slate-200 dark:hover:bg-zinc-800',
                       )}
                     >
-                      <div
+                      <button
+                        type="button"
                         className={cx(
-                          'flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5',
+                          'flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left transition',
                           isActiveTopic
                             ? 'font-medium text-brand-600 dark:text-brand-100'
                             : 'text-slate-600 dark:text-slate-300',
                         )}
-                        tabIndex={0}
+                        disabled={!onSelectEntity || selectionDisabled || activeSelectionKey === topicKey}
+                        onClick={() => {
+                          if (onSelectEntity) {
+                            void onSelectEntity(topic);
+                          }
+                        }}
                         {...bindTooltip(topic.name)}
                       >
                         <span className="material-icons-round text-sm">share</span>
                         <span className="min-w-0 truncate">{topic.name}</span>
-                      </div>
+                      </button>
 
                       <EntityMessageCountsBadge counts={usesDevelopmentEmulator ? null : topicCounts} />
 

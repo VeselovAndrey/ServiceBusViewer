@@ -1,5 +1,10 @@
 # Service Bus Viewer Version History
 
+## 1.3.0 (2026-11-29)
+
+- **Added** **Save as file** to download received, peeked, and dead-letter messages as full JSON, and **Load from file** to replace the send draft with a saved JSON message for review and editing before sending.
+- **Added** a broker-state filter for peeked queue and subscription messages. **All** is the default and highlights scheduled rows. **Active only** and **Scheduled only** show their respective states.
+
 ## 1.2.2 (2026-11-19)
 
 - **Changed:** Updated the backend, AppHost, and test projects to .NET 11, and moved the container runtime and CI SDK to .NET 11.

@@ -77,20 +77,16 @@ function toSendValue(value: unknown): string {
 	return JSON.stringify(value);
 }
 
-function toDatetimeLocalValue(iso: string): string {
+export function formatScheduledEnqueueTime(iso: string, useUtc: boolean): string {
 	const date = new Date(iso);
-	if (Number.isNaN(date.getTime())) {
-		throw new Error("Property 'scheduledEnqueueTime' must be a valid date/time string.");
+	if (useUtc) {
+		return date.toISOString().slice(0, -5);
 	}
 
 	const pad = (component: number) => String(component).padStart(2, '0');
-	const seconds = pad(date.getSeconds());
-	const milliseconds = date.getMilliseconds();
-	const time = `${pad(date.getHours())}:${pad(date.getMinutes())}:${seconds}`;
-	return [
-		`${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
-		milliseconds > 0 ? `${time}.${pad(milliseconds).padStart(3, '0')}` : time,
-	].join('T');
+	const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+	const time = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+	return `${day}T${time}`;
 }
 
 function parseStringProperty(
@@ -111,7 +107,14 @@ function parseStringProperty(
 	}
 
 	if (key === 'scheduledEnqueueTime') {
-		return raw.length === 0 ? '' : toDatetimeLocalValue(raw);
+		if (raw.length === 0) {
+			return '';
+		}
+		const date = new Date(raw);
+		if (Number.isNaN(date.getTime())) {
+			throw new Error("Property 'scheduledEnqueueTime' must be a valid date/time string.");
+		}
+		return date.toISOString();
 	}
 
 	return raw;
@@ -209,4 +212,77 @@ export function parseSendWindowJson(text: string): SendWindowJsonImportResult {
 			error instanceof Error ? error.message : 'The pasted JSON does not match the expected message format.';
 		return { ok: false, error: message };
 	}
+}
+
+export type SendWindowJsonFileImportResult =
+	| {
+		ok: true;
+		value: {
+			body: string;
+			properties: Partial<SendMessagePropertiesDto>;
+			applicationProperties: ApplicationPropertyInputDto[];
+			skippedApplicationProperties: number;
+		};
+	}
+	| { ok: false; error: string };
+
+export function parseSendWindowJsonFile(text: string): SendWindowJsonFileImportResult {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		return { ok: false, error: 'The selected file does not contain valid JSON.' };
+	}
+
+	if (!isRecord(parsed)) {
+		return { ok: false, error: 'The JSON file must contain an object with message fields.' };
+	}
+
+	const { body, properties: rawProperties, applicationProperties: rawApplicationProperties } = parsed;
+	if (typeof body !== 'string') {
+		return { ok: false, error: "The 'body' field must be a string." };
+	}
+	if (!isRecord(rawProperties)) {
+		return { ok: false, error: "'properties' must be an object." };
+	}
+	if (rawApplicationProperties !== null && !isRecord(rawApplicationProperties)) {
+		return { ok: false, error: "'applicationProperties' must be an object or null." };
+	}
+
+	const properties: Partial<SendMessagePropertiesDto> = {};
+	try {
+		for (const key of supportedPropertyKeys) {
+			const value = parseStringProperty(rawProperties, key);
+			if (value !== undefined) {
+				properties[key] = value;
+			}
+		}
+	} catch (error: unknown) {
+		return {
+			ok: false,
+			error: error instanceof Error ? error.message : 'The JSON file contains invalid message properties.',
+		};
+	}
+
+	const applicationProperties: ApplicationPropertyInputDto[] = [];
+	let skippedApplicationProperties = 0;
+	for (const [key, entry] of Object.entries(rawApplicationProperties ?? {})) {
+		if (!isRecord(entry) || typeof entry.type !== 'string' || !('value' in entry)) {
+			return { ok: false, error: `Application property '${key}' must be an object with a type and value.` };
+		}
+
+		const { type, value } = entry;
+		if (
+			key === 'Diagnostic-Id' ||
+			!applicationPropertyTypeNames.has(type) ||
+			!(typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value))
+		) {
+			skippedApplicationProperties++;
+			continue;
+		}
+
+		applicationProperties.push({ key, type: type as ApplicationPropertyType, value: toSendValue(value) });
+	}
+
+	return { ok: true, value: { body, properties, applicationProperties, skippedApplicationProperties } };
 }

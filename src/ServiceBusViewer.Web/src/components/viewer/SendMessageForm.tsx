@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Alert } from '../common/Alert';
 import { serviceBusApi } from '../../api/serviceBusApi';
 import { useStoredBoolean } from '../../hooks/useStoredBoolean';
+import { useStoredChoice } from '../../hooks/useStoredChoice';
 import { cx } from '../../lib/cx';
-import { parseSendWindowJson } from '../../lib/sendWindowJsonImport';
+import { formatScheduledEnqueueTime, parseSendWindowJson, parseSendWindowJsonFile } from '../../lib/sendWindowJsonImport';
 import type {
 	ApplicationPropertyInputDto,
 	ApplicationPropertyType,
@@ -94,6 +95,10 @@ export function SendMessageForm({
 	const [messageBody, setMessageBody] = useState('');
 	const [messageProperties, setMessageProperties] =
 		useState<SendMessagePropertiesDto>(emptyProperties);
+	const [scheduledTimeZone, setScheduledTimeZone] = useStoredChoice('scheduledTimeZone', 'local', ['local', 'utc']);
+	const scheduledTimeId = useId();
+	const scheduledTimeInputRef = useRef<HTMLInputElement>(null);
+	const hasScheduledTimeSuggestion = useRef(false);
 	const [applicationProperties, setApplicationProperties] = useState<
 		ApplicationPropertyInputDto[]
 	>([]);
@@ -102,9 +107,11 @@ export function SendMessageForm({
 	const contentTypeContainerRef = useRef<HTMLDivElement | null>(null);
 	const collapseToggleRef = useRef<HTMLButtonElement | null>(null);
 	const formContentRef = useRef<HTMLDivElement | null>(null);
+	const loadFileInputRef = useRef<HTMLInputElement | null>(null);
+	const [isLoadingFile, setIsLoadingFile] = useState(false);
 	const [duplicateDetection, setDuplicateDetection] = useState<boolean | null>(null);
 	const [loadJsonStatus, setLoadJsonStatus] = useState<{
-		kind: 'error';
+		kind: 'error' | 'notice';
 		message: string;
 	} | null>(null);
 	const [loadJsonStatusFading, setLoadJsonStatusFading] = useState(false);
@@ -117,7 +124,7 @@ export function SendMessageForm({
 
 	useEffect(() => {
 		editVersionRef.current += 1;
-	}, [messageBody, messageProperties, applicationProperties]);
+	}, [messageBody, messageProperties, applicationProperties, scheduledTimeZone]);
 
 	const clearPasteStatusTimers = () => {
 		if (pasteStatusTimerRef.current !== null) {
@@ -157,9 +164,9 @@ export function SendMessageForm({
 		setLoadJsonStatusFading(false);
 	};
 
-	const showLoadJsonError = (message: string) => {
+	const showLoadJsonStatus = (kind: 'error' | 'notice', message: string) => {
 		clearLoadJsonStatusTimers();
-		setLoadJsonStatus({ kind: 'error', message });
+		setLoadJsonStatus({ kind, message });
 		setLoadJsonStatusFading(false);
 		loadJsonStatusTimerRef.current = window.setTimeout(() => {
 			loadJsonStatusTimerRef.current = null;
@@ -171,6 +178,8 @@ export function SendMessageForm({
 			}, 500);
 		}, 5000);
 	};
+
+	const showLoadJsonError = (message: string) => showLoadJsonStatus('error', message);
 
 	useEffect(() => {
 		return () => {
@@ -331,7 +340,7 @@ export function SendMessageForm({
 		const value = event.target.value;
 		setMessageProperties((current) => ({
 			...current,
-			[key]: key === 'scheduledEnqueueTime' ? (value ? value : null) : value,
+			[key]: value,
 		}));
 		if (key === 'contentType') {
 			setContentTypeFilter(value);
@@ -339,6 +348,49 @@ export function SendMessageForm({
 		}
 		if (key === 'messageId' && duplicateDetectionWarning) {
 			setDuplicateDetectionArmed(false);
+		}
+	};
+
+	const useUtc = scheduledTimeZone === 'utc';
+	const scheduledTime = messageProperties.scheduledEnqueueTime;
+	const displayedScheduledTime = scheduledTime ? formatScheduledEnqueueTime(scheduledTime, useUtc) : '';
+
+	const handleScheduledEnqueueTimeChange = (event: ChangeEvent<HTMLInputElement>) => {
+		hasScheduledTimeSuggestion.current = false;
+		const value = event.currentTarget.value;
+		if (value === displayedScheduledTime) {
+			return;
+		}
+
+		const date = value ? new Date(useUtc ? `${value}Z` : value) : null;
+		if (date && Number.isNaN(date.getTime())) {
+			return;
+		}
+
+		const scheduledEnqueueTime = date?.toISOString() ?? null;
+		setMessageProperties((current) => ({ ...current, scheduledEnqueueTime }));
+	};
+
+	const canOpenScheduledTimePicker = typeof HTMLInputElement !== 'undefined'
+		&& typeof HTMLInputElement.prototype.showPicker === 'function';
+
+	const openScheduledTimePicker = () => {
+		const input = scheduledTimeInputRef.current;
+		if (!input) {
+			return;
+		}
+
+		input.focus();
+		if (!displayedScheduledTime) {
+			// Seed the native popup without changing the timestamp sent by the form.
+			input.value = formatScheduledEnqueueTime(new Date().toISOString(), useUtc);
+			hasScheduledTimeSuggestion.current = true;
+		}
+		try {
+			input.showPicker();
+		} catch {
+			input.value = displayedScheduledTime;
+			hasScheduledTimeSuggestion.current = false;
 		}
 	};
 
@@ -359,9 +411,7 @@ export function SendMessageForm({
 				sendMessageBody: messageBody,
 				sendMessageProperties: {
 					...messageProperties,
-					scheduledEnqueueTime: messageProperties.scheduledEnqueueTime
-						? new Date(messageProperties.scheduledEnqueueTime).toISOString()
-						: null,
+					scheduledEnqueueTime: messageProperties.scheduledEnqueueTime || null,
 				},
 			});
 		} catch {
@@ -423,6 +473,49 @@ export function SendMessageForm({
 		showPasteStatus('success');
 	};
 
+	const handleLoadFile = async (event: ChangeEvent<HTMLInputElement>) => {
+		const input = event.currentTarget;
+		const file = input.files?.[0];
+		if (!file) {
+			return;
+		}
+
+		setIsLoadingFile(true);
+		clearLoadJsonStatus();
+		try {
+			const result = parseSendWindowJsonFile(await file.text());
+			if (loadFileInputRef.current !== input) {
+				return;
+			}
+			if (!result.ok) {
+				showLoadJsonError(result.error);
+				return;
+			}
+
+			const { body, properties, applicationProperties, skippedApplicationProperties } = result.value;
+			setMessageBody(body);
+			setMessageProperties({ ...emptyProperties, ...properties });
+			setApplicationProperties(applicationProperties);
+			setContentTypeFilter('');
+			setIsContentTypeMenuOpen(false);
+			setDuplicateDetectionArmed(Boolean(properties.messageId));
+
+			if (skippedApplicationProperties > 0) {
+				const noun = skippedApplicationProperties === 1 ? 'property' : 'properties';
+				showLoadJsonStatus('notice', `Skipped ${skippedApplicationProperties} application ${noun} that cannot be edited as text.`);
+			}
+		} catch {
+			if (loadFileInputRef.current === input) {
+				showLoadJsonError('The selected file could not be read.');
+			}
+		} finally {
+			input.value = '';
+			if (loadFileInputRef.current === input) {
+				setIsLoadingFile(false);
+			}
+		}
+	};
+
 	return (
 		<section className="mb-6 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-200/40 dark:border-slate-800 dark:bg-slate-900 dark:shadow-black/20">
 			<div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/80 px-4 py-3 dark:border-slate-800 dark:bg-slate-950/40">
@@ -432,9 +525,12 @@ export function SendMessageForm({
 				<div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
 					{isOpen && loadJsonStatus ? (
 						<span
-							role="alert"
+							role={loadJsonStatus.kind === 'error' ? 'alert' : 'status'}
 							className={cx(
-								'max-w-full truncate text-xs font-medium text-rose-700 transition-opacity duration-500 dark:text-rose-300',
+								'max-w-full text-xs font-medium transition-opacity duration-500',
+								loadJsonStatus.kind === 'error'
+									? 'text-rose-700 dark:text-rose-300'
+									: 'text-amber-700 dark:text-amber-300',
 								loadJsonStatusFading && 'opacity-0',
 							)}
 						>
@@ -463,6 +559,22 @@ export function SendMessageForm({
 							: pasteStatus === 'invalid'
 								? 'Not valid JSON'
 								: 'Paste From Clipboard'}
+					</button>
+					<input
+						ref={loadFileInputRef}
+						type="file"
+						accept="application/json,.json"
+						hidden
+						onChange={(event) => void handleLoadFile(event)}
+					/>
+					<button
+						type="button"
+						disabled={!isOpen || isLoadingFile}
+						className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[0.6875rem] font-medium text-slate-500 transition hover:border-slate-300 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-700 dark:hover:text-white"
+						onClick={() => loadFileInputRef.current?.click()}
+					>
+						<span className="material-icons-round text-sm" aria-hidden="true">upload_file</span>
+						Load from file
 					</button>
 					<button
 						type="button"
@@ -722,16 +834,57 @@ export function SendMessageForm({
 
 					<div className="mt-6 grid gap-4 lg:grid-cols-2">
 						<div>
-							<label className="mb-2 block text-[0.6875rem] font-semibold uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">
+							<label htmlFor={scheduledTimeId} className="mb-2 block text-[0.6875rem] font-semibold uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">
 								Scheduled Enqueue Time
 							</label>
-							<input
-								type="datetime-local"
-								step="0.001"
-								className="block w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm shadow-slate-200/40 transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:shadow-black/20 dark:focus:border-brand-400"
-								value={messageProperties.scheduledEnqueueTime ?? ''}
-								onChange={(event) => handlePropertiesChange('scheduledEnqueueTime', event)}
-							/>
+							<div className="flex flex-wrap gap-2">
+								<div className="relative min-w-0 flex-1">
+									<input
+										id={scheduledTimeId}
+										ref={scheduledTimeInputRef}
+										type="datetime-local"
+										step="1"
+										className={cx(
+											'w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm shadow-slate-200/40 transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:shadow-black/20 dark:focus:border-brand-400',
+											canOpenScheduledTimePicker && 'pr-9 [&::-webkit-calendar-picker-indicator]:hidden',
+										)}
+										value={displayedScheduledTime}
+										onChange={handleScheduledEnqueueTimeChange}
+										onBlur={(event) => {
+											if (hasScheduledTimeSuggestion.current) {
+												event.currentTarget.value = displayedScheduledTime;
+												hasScheduledTimeSuggestion.current = false;
+											}
+										}}
+										onKeyDown={(event) => {
+											if (canOpenScheduledTimePicker && event.altKey && event.key === 'ArrowDown') {
+												event.preventDefault();
+												openScheduledTimePicker();
+											}
+										}}
+									/>
+									{canOpenScheduledTimePicker && (
+										<button
+											type="button"
+											aria-label="Open scheduled enqueue time picker"
+											className="absolute inset-y-0 right-0 flex items-center px-2 text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:text-slate-400"
+											onClick={openScheduledTimePicker}
+										>
+											<span className="material-icons-round text-base" aria-hidden="true">calendar_today</span>
+										</button>
+									)}
+								</div>
+								<label htmlFor={`${scheduledTimeId}-zone`} className="sr-only">Scheduled enqueue time zone</label>
+								<select
+									id={`${scheduledTimeId}-zone`}
+									className="rounded-xl border border-slate-200 bg-white py-2 pl-3 pr-8 text-sm text-slate-700 shadow-sm shadow-slate-200/40 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:shadow-black/20"
+									value={scheduledTimeZone}
+									onChange={(event) => setScheduledTimeZone(event.currentTarget.value === 'utc' ? 'utc' : 'local')}
+								>
+									<option value="local">Local time</option>
+									<option value="utc">UTC</option>
+								</select>
+							</div>
 						</div>
 
 						<div>

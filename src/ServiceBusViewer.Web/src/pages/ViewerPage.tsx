@@ -4,6 +4,7 @@ import { serviceBusApi } from '../api/serviceBusApi';
 import { Alert } from '../components/common/Alert';
 import { CopyFullMessageButton } from '../components/common/CopyFullMessageButton';
 import { JsonMessageBody } from '../components/common/JsonMessageBody';
+import { SaveMessageButton } from '../components/common/SaveMessageButton';
 import { EntitySidebar } from '../components/entities/EntitySidebar';
 import { AppLayout } from '../components/layout/AppLayout';
 import { DropAllConfirmPrompt, DropSingleConfirmPrompt } from '../components/viewer/DropPrompts';
@@ -16,6 +17,7 @@ import { SendMessageForm } from '../components/viewer/SendMessageForm';
 import { PeekMessageCountSelector } from '../components/viewer/PeekMessageCountSelector';
 import { usePeekMessageCount } from '../hooks/usePeekMessageCount';
 import { useStoredBoolean } from '../hooks/useStoredBoolean';
+import { useStoredChoice } from '../hooks/useStoredChoice';
 import { cx } from '../lib/cx';
 import {
 	buildPeekedMessageSummary,
@@ -182,6 +184,7 @@ export function ViewerPage() {
 	// The search text intentionally survives new message-set loads (unlike the active sort) and is
 	// re-applied to each newly loaded set; only the clear control or the user empties it.
 	const [messageSearchText, setMessageSearchText] = useState('');
+	const [messageStateFilter, setMessageStateFilter] = useStoredChoice('messageStateFilter', 'all', ['all', 'active', 'scheduled']);
 	// The last-received-message block uses the same persisted collapse-state pattern as the
 	// send-message form; a newly received message always re-expands it (see handleReceive).
 	const [isReceivedMessageOpen, setIsReceivedMessageOpen] = useStoredBoolean('receivedMessageOpen', true);
@@ -348,20 +351,36 @@ export function ViewerPage() {
 		];
 	}, [currentViewer?.displayedMessage]);
 
-	// The displayed rows derive from the already-loaded messages only: sorting reorders the loaded
-	// set and searching narrows it, both display-only and never triggering message retrieval.
-	// Each row keeps its original load-order index so row keys and expansion state stay stable.
+	const activeMessageSource = deadLetterMode
+		? deadLetterViewer
+		: isInitialActiveRefreshPending
+			? null
+			: currentViewer;
+	const entityMeta = currentViewer
+		? getViewerEntityMeta(currentViewer)
+		: {
+			icon: 'view_headline',
+			subtitle: 'Loading viewer state...',
+			typeLabel: 'Queue' as const,
+		};
+	const isTopic = entityMeta.typeLabel === 'Topic';
+	const showMessageStateFilter = Boolean(currentViewer) && !isTopic && !deadLetterMode;
+	const effectiveStateFilter = showMessageStateFilter ? messageStateFilter : 'all';
+
+	// Preserve each message's original load index so row keys stay stable across filters and sorting.
+	const stateFilteredRows = useMemo(() =>
+		(activeMessageSource?.messages ?? [])
+			.map((message, loadIndex) => ({ loadIndex, message }))
+			.filter(({ message }) => effectiveStateFilter === 'all' || message.properties.state === effectiveStateFilter),
+	[activeMessageSource, effectiveStateFilter]);
 	const displayedMessageRows = useMemo(() => {
-		const source = deadLetterMode ? deadLetterViewer : isInitialActiveRefreshPending ? null : viewer;
-		let rows = (source?.messages ?? []).map((message, loadIndex) => ({ loadIndex, message }));
+		const rows = stateFilteredRows.filter(({ message }) => matchesPeekedMessageSearch(message, messageSearchText));
 		if (messageSort !== null) {
 			rows.sort((left, right) => comparePeekedMessages(left.message, right.message, messageSort));
 		}
 
-		rows = rows.filter(({ message }) => matchesPeekedMessageSearch(message, messageSearchText));
-
 		return rows;
-	}, [deadLetterMode, deadLetterViewer, isInitialActiveRefreshPending, viewer, messageSort, messageSearchText]);
+	}, [stateFilteredRows, messageSort, messageSearchText]);
 
 	if (!sessionState) {
 		return null;
@@ -370,36 +389,21 @@ export function ViewerPage() {
 	if (!sessionState.isConnected) {
 		return <Navigate replace to="/connect" />;
 	}
-	const entityMeta = currentViewer
-		? getViewerEntityMeta(currentViewer)
-		: {
-			icon: 'view_headline',
-			subtitle: 'Loading viewer state...',
-			typeLabel: 'Queue' as const,
-		};
-	// A directly selected topic is a publishing surface only: the backend refuses direct receivers,
-	// so an enabled Receive action would issue a request that is guaranteed to fail (Bug 54).
-	const receiveBlockedOnPublishingTopic = entityMeta.typeLabel === 'Topic';
-	const activeMessageSource = deadLetterMode
-		? deadLetterViewer
-		: isInitialActiveRefreshPending
-			? null
-			: currentViewer;
-	const activeMessages = activeMessageSource?.messages ?? [];
+	const activeMessages = stateFilteredRows.map(({ message }) => message);
 	// Drop/republish buttons stay disabled while any operation runs, including the row-removal
 	// animation window after a single republish succeeds (its pending actions are cleared by then).
 	const deadLetterOperationInProgress =
 		selectionKey !== null || anyActionPending || removingSequenceNumbers.size > 0;
 	// With management access, the total count comes from runtime properties, so no full read is needed; it covers the live list and the dead-letter list alike.
 	const totalMessageCount = activeMessageSource?.totalMessageCount ?? null;
+	const loadingMessage = isTopic ? 'Loading scheduled messages...' : 'Loading active messages...';
 	const peekedMessageSummary = isInitialActiveRefreshPending && !deadLetterMode
-		? 'Loading active messages...'
-		: totalMessageCount !== null && (activeMessageSource?.hasMoreMessages ?? false)
-			? `Showing first ${activeMessages.length} of ${totalMessageCount}${deadLetterMode ? ' dead-lettered' : ''}`
-			: buildPeekedMessageSummary(
-				activeMessages,
-				activeMessageSource?.hasMoreMessages ?? false,
-			);
+		? loadingMessage
+		: effectiveStateFilter !== 'all'
+			? `${activeMessages.length} matching loaded messages`
+			: totalMessageCount !== null && activeMessageSource?.hasMoreMessages
+				? `Showing first ${activeMessages.length} of ${totalMessageCount}${deadLetterMode ? ' dead-lettered' : ''}`
+				: buildPeekedMessageSummary(activeMessages, activeMessageSource?.hasMoreMessages ?? false);
 	const showScheduledEnqueue = activeMessages.some((message) =>
 		Boolean(message.properties.scheduledEnqueueTime),
 	);
@@ -1360,16 +1364,17 @@ export function ViewerPage() {
 								onValidationError={setSendErrorMessages}
 							/>
 
-							<section className="mb-6 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-200/40 dark:border-slate-800 dark:bg-slate-900 dark:shadow-black/20">
+							{!isTopic && <section className="mb-6 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-200/40 dark:border-slate-800 dark:bg-slate-900 dark:shadow-black/20">
 								<div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/80 px-4 py-3 dark:border-slate-800 dark:bg-slate-950/40">
 									<h2 className="text-xs font-bold uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">
 										Last Received Message
 									</h2>
-									<div className="flex items-center gap-2">
+									<div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
 										<CopyFullMessageButton
 											message={currentViewer?.displayedMessage ?? null}
 											disabled={!currentViewer?.displayedMessage}
 										/>
+										<SaveMessageButton message={currentViewer?.displayedMessage} />
 										<button
 											type="button"
 											aria-label="Clear last received message"
@@ -1400,12 +1405,7 @@ export function ViewerPage() {
 											<button
 												type="button"
 												className="inline-flex items-center gap-1.5 border-l border-slate-200 px-3 py-1.5 text-xs transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:border-zinc-800 dark:hover:bg-zinc-800 disabled:cursor-not-allowed"
-												title={
-													receiveBlockedOnPublishingTopic
-														? 'Receive is unavailable on topics: topics are a publishing surface with no directly consumable messages. Select a queue or a subscription to receive messages.'
-														: undefined
-												}
-												disabled={receiveBlockedOnPublishingTopic || isActionPending('receive')}
+												disabled={isActionPending('receive')}
 												onClick={() => {
 													void handleReceive();
 												}}
@@ -1532,12 +1532,6 @@ export function ViewerPage() {
 												className="mt-6"
 											/>
 										</>
-									) : receiveBlockedOnPublishingTopic ? (
-										<div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-950/50 dark:text-slate-400">
-											Topics are a publishing surface with no directly consumable
-											messages, so Receive is unavailable here. Select a queue or a
-											subscription to receive its messages.
-										</div>
 									) : (
 										<div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-950/50 dark:text-slate-400">
 											Use{' '}
@@ -1549,7 +1543,7 @@ export function ViewerPage() {
 									)}
 									</div>
 								</div>
-							</section>
+							</section>}
 
 							<section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-200/40 dark:border-slate-800 dark:bg-slate-900 dark:shadow-black/20">
 								<div className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-slate-200 bg-slate-50/80 px-4 py-3 dark:border-slate-800 dark:bg-slate-950/40">
@@ -1557,7 +1551,7 @@ export function ViewerPage() {
 									   block wraps to a second line and ml-auto keeps it right-aligned. */}
 									<div className="flex items-center gap-2">
 										<h2 className="text-xs font-bold uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">
-											{deadLetterMode ? 'Dead-Lettered Messages' : 'Peeked Messages'}
+											{deadLetterMode ? 'Dead-Lettered Messages' : isTopic ? 'Scheduled messages' : 'Peeked Messages'}
 										</h2>
 										<span className="rounded-xl bg-slate-100 px-2 py-1 text-[0.6875rem] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
 											{peekedMessageSummary}
@@ -1566,7 +1560,25 @@ export function ViewerPage() {
 									</div>
 
 									<div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-										{switchModeButton}
+										{showMessageStateFilter && (
+											<div>
+												<label htmlFor="message-state-filter" className="sr-only">Message state</label>
+												<select
+													id="message-state-filter"
+													className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:border-zinc-800 dark:bg-zinc-900"
+													value={messageStateFilter}
+													onChange={(event) => {
+														const value = event.currentTarget.value;
+														setMessageStateFilter(value === 'active' || value === 'scheduled' ? value : 'all');
+													}}
+												>
+													<option value="all">All</option>
+													<option value="active">Active only</option>
+													<option value="scheduled">Scheduled only</option>
+												</select>
+											</div>
+										)}
+										{!isTopic && switchModeButton}
 										{searchControl}
 										{refreshButton}
 									</div>
@@ -1691,7 +1703,7 @@ export function ViewerPage() {
 
 													return (
 														<Fragment key={rowKey}>
-															<tr className={`${MESSAGE_ROW_BASE_CLASS}${removingSequenceNumbers.get(message.properties.sequenceNumber) === 'drop' ? ' message-row-dropping' : removingSequenceNumbers.has(message.properties.sequenceNumber) ? ' message-row-removing' : ''}`}>
+															<tr className={`${MESSAGE_ROW_BASE_CLASS}${showMessageStateFilter && effectiveStateFilter === 'all' && message.properties.state === 'scheduled' ? ' bg-brand-50/60 dark:bg-brand-950/20' : ''}${removingSequenceNumbers.get(message.properties.sequenceNumber) === 'drop' ? ' message-row-dropping' : removingSequenceNumbers.has(message.properties.sequenceNumber) ? ' message-row-removing' : ''}`}>
 																<td className="px-4 py-3">
 																	<div className="font-mono text-xs text-slate-700 dark:text-slate-200">
 																		{message.properties.messageId}
@@ -1734,6 +1746,7 @@ export function ViewerPage() {
 																<td className="px-4 py-3">
 																	<div className="flex items-center justify-end gap-2">
 																		<CopyFullMessageButton message={message} />
+																		<SaveMessageButton message={message} />
 																		{deadLetterMode ? (
 																			<RepublishStrategyMenu
 																				align="right"
@@ -1846,10 +1859,10 @@ export function ViewerPage() {
 									<div className="p-6">
 										<div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-950/50 dark:text-slate-400">
 											{bulkSuccessMessage ?? (isInitialActiveRefreshPending && !deadLetterMode
-												? 'Loading active messages...'
+												? loadingMessage
 												: deadLetterMode
 													? 'No dead-lettered messages found.'
-													: 'No messages found.')}
+													: isTopic ? 'No scheduled messages found.' : 'No messages found.')}
 										</div>
 									</div>
 								)}

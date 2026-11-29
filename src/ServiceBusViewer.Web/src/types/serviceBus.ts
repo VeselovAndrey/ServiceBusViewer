@@ -43,6 +43,7 @@ export interface ReceivedMessagePropertiesDto {
 	deadLetterReason: string | null;
 	deadLetterSource: string | null;
 	deadLetterErrorDescription: string | null;
+	state: 'active' | 'deferred' | 'scheduled';
 }
 
 export interface ReceivedMessageApplicationPropertyDto {

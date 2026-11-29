@@ -29,17 +29,28 @@ public sealed class ServiceBusConnectionTests
 	}
 
 	[Fact]
-	public async Task ServiceBusConnection_PeekMessagesAsync_TopicEntity_ReturnsEmptyWithoutReceiving()
+	public async Task ServiceBusConnection_PeekMessagesAsync_TopicEntity_ReturnsOnlyScheduledMessages()
 	{
 		// Arrange
-		var topic = new TopicEntityProperties("events", TimeSpan.FromDays(1), false, TimeSpan.FromMinutes(10), true, false, TimeSpan.FromDays(30));
-		await using var connection = CreateConnection(topic);
+		const string topicName = "events";
+		const int maxMessages = 50;
+		ServiceBusClient client = Substitute.For<ServiceBusClient>();
+		ServiceBusReceiver receiver = Substitute.For<ServiceBusReceiver>();
+		ServiceBusReceivedMessage active = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "active");
+		ServiceBusReceivedMessage scheduled = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "scheduled", serviceBusMessageState: ServiceBusMessageState.Scheduled);
+		IReadOnlyList<ServiceBusReceivedMessage> batch = [active, scheduled];
+		client.CreateReceiver(topicName).Returns(receiver);
+		receiver.PeekMessagesAsync(maxMessages + 1, cancellationToken: CancellationToken.None).Returns(batch);
+		await using var connection = CreateConnection(client, CreateTopicProperties(topicName));
 
 		// Act
-		ReceivedMessageList messages = await connection.PeekMessagesAsync(new TopicEntityId("events"), 50, CancellationToken.None);
+		ReceivedMessageList result = await connection.PeekMessagesAsync(new TopicEntityId(topicName), maxMessages, CancellationToken.None);
 
 		// Assert
-		Assert.Equal(ReceivedMessageList.Empty, messages);
+		ReceivedMessage message = Assert.Single(result.Messages);
+		Assert.Equal("scheduled", message.Properties.MessageId);
+		Assert.Equal(ReceivedMessageState.Scheduled, message.Properties.State);
+		await receiver.Received(1).PeekMessagesAsync(maxMessages + 1, cancellationToken: CancellationToken.None);
 	}
 
 	[Fact]

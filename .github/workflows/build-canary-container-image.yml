@@ -48,5 +48,6 @@ jobs:
         file: ./src/ServiceBusViewer/Dockerfile
         build-args: |
           VERSION_SUFFIX=rc
+          SOURCE_REVISION_ID=${{ github.sha }}
         push: true
         tags: ghcr.io/veselovandrey/servicebusviewer:canary
