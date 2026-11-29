@@ -17,6 +17,7 @@ namespace ServiceBusViewer.Business.Viewer.Contracts.ServiceBus;
 /// <param name="DeadLetterReason">The dead-letter reason reported by Service Bus, if any.</param>
 /// <param name="DeadLetterSource">The dead-letter source reported by Service Bus, if any.</param>
 /// <param name="DeadLetterErrorDescription">The dead-letter error description reported by Service Bus, if any.</param>
+/// <param name="State">Current broker state.</param>
 public sealed record ReceivedMessageProperties(
 	string? MessageId,
 	long SequenceNumber,
@@ -33,4 +34,18 @@ public sealed record ReceivedMessageProperties(
 	string? Subject,
 	string? DeadLetterReason,
 	string? DeadLetterSource,
-	string? DeadLetterErrorDescription);
+	string? DeadLetterErrorDescription,
+	ReceivedMessageState State);
+
+/// <summary>The broker state of a received message.</summary>
+public enum ReceivedMessageState
+{
+	/// <summary>The message is active.</summary>
+	Active,
+
+	/// <summary>The message was deferred.</summary>
+	Deferred,
+
+	/// <summary>The message is scheduled for future delivery.</summary>
+	Scheduled
+}

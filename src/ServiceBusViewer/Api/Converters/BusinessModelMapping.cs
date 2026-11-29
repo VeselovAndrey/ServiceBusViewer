@@ -7,6 +7,7 @@ using BusinessConnectionSnapshot = ServiceBusViewer.Business.Viewer.Contracts.Vi
 using BusinessViewerState = ServiceBusViewer.Business.Viewer.Contracts.ViewerState;
 using BusinessEntityId = ServiceBusViewer.Business.Viewer.Contracts.ServiceBus.EntityId;
 using BusinessReceivedMessage = ServiceBusViewer.Business.Viewer.Contracts.ServiceBus.ReceivedMessage;
+using BusinessReceivedMessageState = ServiceBusViewer.Business.Viewer.Contracts.ServiceBus.ReceivedMessageState;
 using BusinessEntityMessageCounts = ServiceBusViewer.Business.Viewer.Contracts.ServiceBus.EntityMessageCounts;
 using EntityProperties = ServiceBusViewer.Business.Viewer.Contracts.ServiceBus.EntityProperties;
 using QueueEntityId = ServiceBusViewer.Business.Viewer.Contracts.ServiceBus.QueueEntityId;
@@ -74,7 +75,13 @@ internal static class BusinessModelMapping
 				message.Properties.Subject,
 				message.Properties.DeadLetterReason,
 				message.Properties.DeadLetterSource,
-				message.Properties.DeadLetterErrorDescription),
+				message.Properties.DeadLetterErrorDescription,
+				message.Properties.State switch {
+					BusinessReceivedMessageState.Active => ReceivedMessageState.Active,
+					BusinessReceivedMessageState.Deferred => ReceivedMessageState.Deferred,
+					BusinessReceivedMessageState.Scheduled => ReceivedMessageState.Scheduled,
+					_ => throw new ArgumentOutOfRangeException(nameof(message), message.Properties.State, "Unknown received message state.")
+				}),
 
 			message.ApplicationProperties.ToDictionary(
 				pair => pair.Key,

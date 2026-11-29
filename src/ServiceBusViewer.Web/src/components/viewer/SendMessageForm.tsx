@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Alert } from '../common/Alert';
 import { serviceBusApi } from '../../api/serviceBusApi';
 import { useStoredBoolean } from '../../hooks/useStoredBoolean';
+import { useStoredChoice } from '../../hooks/useStoredChoice';
 import { cx } from '../../lib/cx';
-import { parseSendWindowJson, parseSendWindowJsonFile } from '../../lib/sendWindowJsonImport';
+import { formatScheduledEnqueueTime, parseSendWindowJson, parseSendWindowJsonFile } from '../../lib/sendWindowJsonImport';
 import type {
 	ApplicationPropertyInputDto,
 	ApplicationPropertyType,
@@ -94,6 +95,10 @@ export function SendMessageForm({
 	const [messageBody, setMessageBody] = useState('');
 	const [messageProperties, setMessageProperties] =
 		useState<SendMessagePropertiesDto>(emptyProperties);
+	const [scheduledTimeZone, setScheduledTimeZone] = useStoredChoice('scheduledTimeZone', 'local', ['local', 'utc']);
+	const scheduledTimeId = useId();
+	const scheduledTimeInputRef = useRef<HTMLInputElement>(null);
+	const hasScheduledTimeSuggestion = useRef(false);
 	const [applicationProperties, setApplicationProperties] = useState<
 		ApplicationPropertyInputDto[]
 	>([]);
@@ -119,7 +124,7 @@ export function SendMessageForm({
 
 	useEffect(() => {
 		editVersionRef.current += 1;
-	}, [messageBody, messageProperties, applicationProperties]);
+	}, [messageBody, messageProperties, applicationProperties, scheduledTimeZone]);
 
 	const clearPasteStatusTimers = () => {
 		if (pasteStatusTimerRef.current !== null) {
@@ -335,7 +340,7 @@ export function SendMessageForm({
 		const value = event.target.value;
 		setMessageProperties((current) => ({
 			...current,
-			[key]: key === 'scheduledEnqueueTime' ? (value ? value : null) : value,
+			[key]: value,
 		}));
 		if (key === 'contentType') {
 			setContentTypeFilter(value);
@@ -343,6 +348,49 @@ export function SendMessageForm({
 		}
 		if (key === 'messageId' && duplicateDetectionWarning) {
 			setDuplicateDetectionArmed(false);
+		}
+	};
+
+	const useUtc = scheduledTimeZone === 'utc';
+	const scheduledTime = messageProperties.scheduledEnqueueTime;
+	const displayedScheduledTime = scheduledTime ? formatScheduledEnqueueTime(scheduledTime, useUtc) : '';
+
+	const handleScheduledEnqueueTimeChange = (event: ChangeEvent<HTMLInputElement>) => {
+		hasScheduledTimeSuggestion.current = false;
+		const value = event.currentTarget.value;
+		if (value === displayedScheduledTime) {
+			return;
+		}
+
+		const date = value ? new Date(useUtc ? `${value}Z` : value) : null;
+		if (date && Number.isNaN(date.getTime())) {
+			return;
+		}
+
+		const scheduledEnqueueTime = date?.toISOString() ?? null;
+		setMessageProperties((current) => ({ ...current, scheduledEnqueueTime }));
+	};
+
+	const canOpenScheduledTimePicker = typeof HTMLInputElement !== 'undefined'
+		&& typeof HTMLInputElement.prototype.showPicker === 'function';
+
+	const openScheduledTimePicker = () => {
+		const input = scheduledTimeInputRef.current;
+		if (!input) {
+			return;
+		}
+
+		input.focus();
+		if (!displayedScheduledTime) {
+			// Seed the native popup without changing the timestamp sent by the form.
+			input.value = formatScheduledEnqueueTime(new Date().toISOString(), useUtc);
+			hasScheduledTimeSuggestion.current = true;
+		}
+		try {
+			input.showPicker();
+		} catch {
+			input.value = displayedScheduledTime;
+			hasScheduledTimeSuggestion.current = false;
 		}
 	};
 
@@ -363,9 +411,7 @@ export function SendMessageForm({
 				sendMessageBody: messageBody,
 				sendMessageProperties: {
 					...messageProperties,
-					scheduledEnqueueTime: messageProperties.scheduledEnqueueTime
-						? new Date(messageProperties.scheduledEnqueueTime).toISOString()
-						: null,
+					scheduledEnqueueTime: messageProperties.scheduledEnqueueTime || null,
 				},
 			});
 		} catch {
@@ -788,16 +834,57 @@ export function SendMessageForm({
 
 					<div className="mt-6 grid gap-4 lg:grid-cols-2">
 						<div>
-							<label className="mb-2 block text-[0.6875rem] font-semibold uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">
+							<label htmlFor={scheduledTimeId} className="mb-2 block text-[0.6875rem] font-semibold uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">
 								Scheduled Enqueue Time
 							</label>
-							<input
-								type="datetime-local"
-								step="0.001"
-								className="block w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm shadow-slate-200/40 transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:shadow-black/20 dark:focus:border-brand-400"
-								value={messageProperties.scheduledEnqueueTime ?? ''}
-								onChange={(event) => handlePropertiesChange('scheduledEnqueueTime', event)}
-							/>
+							<div className="flex flex-wrap gap-2">
+								<div className="relative min-w-0 flex-1">
+									<input
+										id={scheduledTimeId}
+										ref={scheduledTimeInputRef}
+										type="datetime-local"
+										step="1"
+										className={cx(
+											'w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm shadow-slate-200/40 transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:shadow-black/20 dark:focus:border-brand-400',
+											canOpenScheduledTimePicker && 'pr-9 [&::-webkit-calendar-picker-indicator]:hidden',
+										)}
+										value={displayedScheduledTime}
+										onChange={handleScheduledEnqueueTimeChange}
+										onBlur={(event) => {
+											if (hasScheduledTimeSuggestion.current) {
+												event.currentTarget.value = displayedScheduledTime;
+												hasScheduledTimeSuggestion.current = false;
+											}
+										}}
+										onKeyDown={(event) => {
+											if (canOpenScheduledTimePicker && event.altKey && event.key === 'ArrowDown') {
+												event.preventDefault();
+												openScheduledTimePicker();
+											}
+										}}
+									/>
+									{canOpenScheduledTimePicker && (
+										<button
+											type="button"
+											aria-label="Open scheduled enqueue time picker"
+											className="absolute inset-y-0 right-0 flex items-center px-2 text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:text-slate-400"
+											onClick={openScheduledTimePicker}
+										>
+											<span className="material-icons-round text-base" aria-hidden="true">calendar_today</span>
+										</button>
+									)}
+								</div>
+								<label htmlFor={`${scheduledTimeId}-zone`} className="sr-only">Scheduled enqueue time zone</label>
+								<select
+									id={`${scheduledTimeId}-zone`}
+									className="rounded-xl border border-slate-200 bg-white py-2 pl-3 pr-8 text-sm text-slate-700 shadow-sm shadow-slate-200/40 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:shadow-black/20"
+									value={scheduledTimeZone}
+									onChange={(event) => setScheduledTimeZone(event.currentTarget.value === 'utc' ? 'utc' : 'local')}
+								>
+									<option value="local">Local time</option>
+									<option value="utc">UTC</option>
+								</select>
+							</div>
 						</div>
 
 						<div>

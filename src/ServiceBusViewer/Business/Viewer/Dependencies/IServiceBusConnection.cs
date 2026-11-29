@@ -44,7 +44,7 @@ public interface IServiceBusConnection : IAsyncDisposable
 	/// <returns>The <see cref="EntityProperties"/> for the requested entity.</returns>
 	EntityProperties GetEntityProperties(EntityId entityId);
 
-	/// <summary>Peeks up to <paramref name="maxMessages"/> messages from the requested entity without removing them from the queue/topic subscription.</summary>
+	/// <summary>Peeks up to <paramref name="maxMessages"/> messages from the requested entity without removing them. A topic exposes only scheduled messages.</summary>
 	/// <param name="entityId">Identifier of the entity to peek.</param>
 	/// <param name="maxMessages">Maximum number of messages to peek. Defaults to 50.</param>
 	/// <param name="cancellationToken">Optional <seealso cref="CancellationToken"/> to propagate notifications that the operation should be cancelled.</param>

@@ -62,11 +62,13 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 
 		EntityProperties entity = GetEntityProperties(entityId);
 
-		if (entity is TopicEntityProperties)
-			return ReceivedMessageList.Empty;
-
-		await using ServiceBusReceiver receiver = GetReceiver(entity);
+		await using ServiceBusReceiver receiver = entity is TopicEntityProperties topic
+			? _client.CreateReceiver(topic.Name)
+			: GetReceiver(entity);
 		IReadOnlyList<ServiceBusReceivedMessage> messages = await receiver.PeekMessagesAsync(maxMessages + 1, cancellationToken: cancellationToken);
+		if (entity is TopicEntityProperties)
+			messages = [.. messages.Where(message => message.State == ServiceBusMessageState.Scheduled)];
+
 		bool hasMore = messages.Count > maxMessages;
 		IEnumerable<ServiceBusReceivedMessage> messagesToReturn = hasMore ? messages.Take(maxMessages) : messages;
 		long? totalCount = await GetRuntimeMessageCountAsync(entity, deadLetter: false, cancellationToken);
@@ -787,7 +789,12 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 			message.Subject,
 			message.DeadLetterReason,
 			message.DeadLetterSource,
-			message.DeadLetterErrorDescription);
+			message.DeadLetterErrorDescription,
+			message.State switch {
+				ServiceBusMessageState.Scheduled => ReceivedMessageState.Scheduled,
+				ServiceBusMessageState.Deferred => ReceivedMessageState.Deferred,
+				_ => ReceivedMessageState.Active
+			});
 
 		return new ReceivedMessage(
 			message.Body.ToString(),

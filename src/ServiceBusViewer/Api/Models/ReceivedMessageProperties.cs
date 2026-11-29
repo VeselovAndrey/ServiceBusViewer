@@ -17,6 +17,7 @@ namespace ServiceBusViewer.Api.Models;
 /// <param name="DeadLetterReason">Dead-letter reason as reported by Service Bus or null.</param>
 /// <param name="DeadLetterSource">Dead-letter source as reported by Service Bus or null.</param>
 /// <param name="DeadLetterErrorDescription">Dead-letter error description reported by Service Bus or null.</param>
+/// <param name="State">Current broker state: active, deferred, or scheduled.</param>
 public sealed record ReceivedMessageProperties(
 	string? MessageId,
 	string SequenceNumber,
@@ -33,4 +34,5 @@ public sealed record ReceivedMessageProperties(
 	string? Subject,
 	string? DeadLetterReason,
 	string? DeadLetterSource,
-	string? DeadLetterErrorDescription);
+	string? DeadLetterErrorDescription,
+	ReceivedMessageState State);

@@ -77,20 +77,16 @@ function toSendValue(value: unknown): string {
 	return JSON.stringify(value);
 }
 
-function toDatetimeLocalValue(iso: string): string {
+export function formatScheduledEnqueueTime(iso: string, useUtc: boolean): string {
 	const date = new Date(iso);
-	if (Number.isNaN(date.getTime())) {
-		throw new Error("Property 'scheduledEnqueueTime' must be a valid date/time string.");
+	if (useUtc) {
+		return date.toISOString().slice(0, -5);
 	}
 
 	const pad = (component: number) => String(component).padStart(2, '0');
-	const seconds = pad(date.getSeconds());
-	const milliseconds = date.getMilliseconds();
-	const time = `${pad(date.getHours())}:${pad(date.getMinutes())}:${seconds}`;
-	return [
-		`${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
-		milliseconds > 0 ? `${time}.${pad(milliseconds).padStart(3, '0')}` : time,
-	].join('T');
+	const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+	const time = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+	return `${day}T${time}`;
 }
 
 function parseStringProperty(
@@ -111,7 +107,14 @@ function parseStringProperty(
 	}
 
 	if (key === 'scheduledEnqueueTime') {
-		return raw.length === 0 ? '' : toDatetimeLocalValue(raw);
+		if (raw.length === 0) {
+			return '';
+		}
+		const date = new Date(raw);
+		if (Number.isNaN(date.getTime())) {
+			throw new Error("Property 'scheduledEnqueueTime' must be a valid date/time string.");
+		}
+		return date.toISOString();
 	}
 
 	return raw;
