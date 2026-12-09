@@ -57,20 +57,24 @@ export interface ReceivedMessageDto {
 	applicationProperties: Record<string, ReceivedMessageApplicationPropertyDto> | null;
 }
 
-export interface ViewerState {
-	serviceBusHostName: string;
-	entityName: string | null;
+export interface SelectedEntityView {
+	entityName: string;
 	topicName: string | null;
 	requiresSession: boolean;
-	isManagementApiAvailable: boolean;
-	availableEntities: AvailableEntityDto[];
 	messages: ReceivedMessageDto[];
 	hasMoreMessages: boolean;
 	displayedMessage: ReceivedMessageDto | null;
-	sendResultMessage: string | null;
 	receiveSessionId: string | null;
 	totalMessageCount: number | null;
+}
+
+export interface ViewerState {
+	serviceBusHostName: string;
+	isManagementApiAvailable: boolean;
+	availableEntities: AvailableEntityDto[];
+	sendResultMessage: string | null;
 	usesDevelopmentEmulator: boolean;
+	selectedEntity: SelectedEntityView | null;
 }
 
 export interface SessionStateDto {

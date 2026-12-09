@@ -12,7 +12,7 @@
 - `.agents\specs\` stores agent-oriented engineering guidance, including:
     - the [C# code style](.agents/specs/CSHARP_CODESTYLE.md) - MUST follow these rules for C# code
     - the [architecture rules](.agents/specs/ARCHITECTURE_RULES.md) - MUST follow these rules for module boundaries, dependencies, registration, and reflection
-    - the [git branching rules](.agents\specs\GIT_BRANCHING_RULES.md) - MUST follow these rules for git branching
+    - the [git branching rules](.agents/specs/GIT_BRANCHING_RULES.md) - MUST follow these rules for git branching
     - the [work-item conventions](.agents/specs/WORK_ITEM_CONVENTIONS.md) - MUST follow when planning, implementing, or updating work items; the owning skill defines exact workflow procedures
 - `.workitems/` stores requirements and delivery work by lifecycle state; follow the [work-item folder layout](.agents/specs/WORK_ITEM_CONVENTIONS.md#folder-layout).
 - `src\` stores the C# source code, including the `.slnx` solution file, projects, implementation code, and tests.
@@ -21,14 +21,16 @@
 
 # General rules
 
-- Do not assume or guesss, always ask to clarify.
-- Store agent-created temporary files in `.agents/.tmp/` inside the repository; create the folder when needed. Never use `.workitems` or `src` for temporary files.
+- When an architecture map exists, use its entry point (normally `docs/architecture/README.md`) to locate relevant component/module views during planning and implementation. Check the view's verified scope and source evidence before relying on it; maps describe observed implementation and do not override requirements or engineering rules. Missing maps do not block unrelated work.
+- Planning and implementation consume architecture documentation as context; they do not invoke architecture maintenance or require rebuilding, refreshing or auditing the map. Report a relevant discrepancy when it affects the current task. Architecture maintenance is a separate, explicitly requested task.
+
+- Do not assume or guesss, always ask to clarify. Clarify ambiguous scope before acting.
+- Store agent-created temporary files under the repository-root `.tmp/` directory; create it when needed. This path is inside the repository, even when working from `src/`. Never use `.agents/` or `.workitems/` or `src/` for temporary files.
 - Never rewrite existing working tests without explicit confirmation.
 - Never install any new tools without explicit confirmation.
 - Ask only when a missing decision materially affects the current planning or implementation level. Preserve safe explicit assumptions when clarification is unnecessary.
-- Git staging, commits (including amendments), and pushes each require an explicit developer request, including when performed through tools or delegated agents. Work items and implementation approval are not authorization. Requirements file staging is unrelated. Clarify ambiguous scope before acting.
-- The [PRD](docs\PRD.md) and the [technical spec](docs\TECH_SPEC.md) are ToC files. When investigating load only sections that required for the current task or referenced by other section. Do not load the entire PRD or technical spec unless explicitly requested.
-
+- Git staging, unstaging, commits (including amendments), and pushes each require an explicit developer request, including through tools or delegated agents. Treat existing staging state as intentional and preserve staged and partially staged changes. Developers may stage or unstage files freely. Work items and implementation approval do not constitute authorization. Requirements file staging is unrelated. 
+- The [PRD](docs/PRD.md) and the [technical spec](docs/TECH_SPEC.md) are ToC files. When investigating load only sections that required for the current task or referenced by other section. Do not load the entire PRD or technical spec unless explicitly requested.
 
 ## Service Bus Implementation Notes
 

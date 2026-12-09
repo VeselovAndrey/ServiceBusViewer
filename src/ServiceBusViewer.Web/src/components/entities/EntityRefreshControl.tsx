@@ -9,8 +9,10 @@ import {
 import { useAppState } from '../../state/AppStateContext';
 import type { ViewerState } from '../../types/serviceBus';
 
-const getViewerEntityKey = (viewer: ViewerState) =>
-  `${viewer.topicName ?? ''}:${viewer.entityName ?? ''}`;
+const getViewerEntityKey = (viewer: ViewerState) => {
+  const selectedEntity = viewer.selectedEntity;
+  return `${selectedEntity?.topicName ?? ''}:${selectedEntity?.entityName ?? ''}`;
+};
 
 export function EntityRefreshControl() {
   const {

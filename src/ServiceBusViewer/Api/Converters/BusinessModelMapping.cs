@@ -89,18 +89,25 @@ internal static class BusinessModelMapping
 
 	/// <summary>Maps business-contract viewer state to an API response model.</summary>
 	internal static ViewerState ToApiModel(this BusinessViewerState state)
-		=> new ViewerState(
+	{
+		SelectedEntityView? selectedEntity = state.EntityName is { } entityName
+			? new SelectedEntityView(
+				entityName,
+				state.TopicName,
+				state.RequiresSession,
+				[.. state.Messages.Select(message => message.ToApiModel())],
+				state.HasMoreMessages,
+				state.DisplayedMessage?.ToApiModel(),
+				state.ReceiveSessionId,
+				state.TotalMessageCount)
+			: null;
+
+		return new ViewerState(
 			state.ServiceBusHostName,
-			state.EntityName,
-			state.TopicName,
-			state.RequiresSession,
 			state.IsManagementApiAvailable,
 			[.. state.AvailableEntities.Select(entity => entity.ToApiModel())],
-			[.. state.Messages.Select(message => message.ToApiModel())],
-			state.HasMoreMessages,
-			state.DisplayedMessage?.ToApiModel(),
 			state.SendResultMessage,
-			state.ReceiveSessionId,
-			state.TotalMessageCount,
-			state.UsesDevelopmentEmulator);
+			state.UsesDevelopmentEmulator,
+			selectedEntity);
+	}
 }

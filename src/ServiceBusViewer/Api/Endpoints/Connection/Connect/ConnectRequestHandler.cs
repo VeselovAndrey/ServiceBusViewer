@@ -44,17 +44,10 @@ internal static class ConnectRequestHandler
 
 		return new ConnectResponse(
 			viewerState.ServiceBusHostName,
-			viewerState.EntityName,
-			viewerState.TopicName,
-			viewerState.RequiresSession,
 			viewerState.IsManagementApiAvailable,
 			viewerState.AvailableEntities,
-			viewerState.Messages,
-			viewerState.HasMoreMessages,
-			viewerState.DisplayedMessage,
 			viewerState.SendResultMessage,
-			viewerState.ReceiveSessionId,
-			viewerState.TotalMessageCount,
-			viewerState.UsesDevelopmentEmulator);
+			viewerState.UsesDevelopmentEmulator,
+			viewerState.SelectedEntity);
 	}
 }
