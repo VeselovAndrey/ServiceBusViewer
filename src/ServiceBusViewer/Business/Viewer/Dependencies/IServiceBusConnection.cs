@@ -97,6 +97,21 @@ public interface IServiceBusConnection : IAsyncDisposable
 	/// <returns>A task that completes with the outcome summary reporting how many messages were dropped and how many failed and remain in the dead-letter queue.</returns>
 	Task<DeadLetterOperationResult> DropDeadLetterMessagesAsync(EntityId entityId, IReadOnlyCollection<string>? messageIds, long? sequenceNumber, int? maxMessages, CancellationToken cancellationToken);
 
+	/// <summary>Republishes only the dead-lettered messages identified by the requested broker sequence numbers.</summary>
+	/// <param name="entityId">Identifier of the entity whose dead-letter queue is republished from.</param>
+	/// <param name="sequenceNumbers">Exact Service Bus sequence numbers captured from the currently loaded dead-letter message list.</param>
+	/// <param name="strategy">Message id strategy applied to each republished copy.</param>
+	/// <param name="cancellationToken">Optional <seealso cref="CancellationToken"/> to propagate notifications that the operation should be cancelled.</param>
+	/// <returns>A task that completes with the outcome summary for the explicitly selected messages.</returns>
+	Task<DeadLetterOperationResult> RepublishDeadLetterMessagesAsync(EntityId entityId, IReadOnlyCollection<long> sequenceNumbers, RepublishMessageIdStrategy strategy, CancellationToken cancellationToken);
+
+	/// <summary>Permanently deletes only the dead-lettered messages identified by the requested broker sequence numbers.</summary>
+	/// <param name="entityId">Identifier of the entity whose dead-letter queue is dropped from.</param>
+	/// <param name="sequenceNumbers">Exact Service Bus sequence numbers captured from the currently loaded dead-letter message list.</param>
+	/// <param name="cancellationToken">Optional <seealso cref="CancellationToken"/> to propagate notifications that the operation should be cancelled.</param>
+	/// <returns>A task that completes with the outcome summary for the explicitly selected messages.</returns>
+	Task<DeadLetterOperationResult> DropDeadLetterMessagesAsync(EntityId entityId, IReadOnlyCollection<long> sequenceNumbers, CancellationToken cancellationToken);
+
 	/// <summary>Receives the next available message from the requested entity.</summary>
 	/// <param name="entityId">Identifier of the entity to receive from.</param>
 	/// <param name="sessionId">Session id to receive from, or <c>null</c> for non-session receive or next available session.</param>

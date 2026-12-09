@@ -7,9 +7,10 @@ import { JsonMessageBody } from '../components/common/JsonMessageBody';
 import { SaveMessageButton } from '../components/common/SaveMessageButton';
 import { EntitySidebar } from '../components/entities/EntitySidebar';
 import { AppLayout } from '../components/layout/AppLayout';
-import { DropAllConfirmPrompt, DropSingleConfirmPrompt } from '../components/viewer/DropPrompts';
-import { RepublishAllConfirmPrompt, RepublishManualIdPrompt } from '../components/viewer/RepublishPrompts';
+import { DropConfirmPrompt, DropSingleConfirmPrompt } from '../components/viewer/DropPrompts';
+import { RepublishConfirmPrompt, RepublishManualIdPrompt } from '../components/viewer/RepublishPrompts';
 import {
+	ActionDropdownMenu,
 	RepublishStrategyMenu,
 	republishStrategyOptions,
 } from '../components/viewer/RepublishStrategyMenu';
@@ -49,9 +50,12 @@ import type {
 } from '../types/serviceBus';
 
 type ViewerAction = 'clear-displayed-message' | 'disconnect' | 'drop' | 'receive' | 'refresh' | 'republish' | 'send' | 'peek-count';
+type RepublishTargetScope = 'all' | 'loaded';
 
 // Number of dead-letter messages each bounded bulk step processes per request (decided in Task 25-01).
 const BULK_STEP_SIZE = 100;
+
+const yieldToBrowser = () => new Promise<void>((resolve) => window.setTimeout(resolve, 0));
 
 const MESSAGE_ROW_BASE_CLASS = 'align-top transition hover:bg-slate-50 dark:hover:bg-slate-950/40';
 
@@ -59,6 +63,16 @@ interface BulkOperationProgress {
 	operation: 'drop' | 'republish';
 	processed: number;
 	failed: number;
+	totalTargets?: number;
+}
+
+interface DropConfirmation {
+	sequenceNumbers: string[] | null;
+}
+
+interface RepublishConfirmation {
+	strategy: RepublishMessageIdStrategy;
+	sequenceNumbers: string[] | null;
 }
 
 function buildSendResultMessage(request: SendMessageRequestDto) {
@@ -157,9 +171,13 @@ export function ViewerPage() {
 	const [dropOutcome, setDropOutcome] = useState<DropDeadLettersResponseDto | null>(null);
 	const [dropCancelled, setDropCancelled] = useState(false);
 	const [dropErrorMessages, setDropErrorMessages] = useState<string[]>([]);
-	const [dropConfirmOpen, setDropConfirmOpen] = useState(false);
-	const [republishAllConfirmStrategy, setRepublishAllConfirmStrategy] =
-		useState<RepublishMessageIdStrategy | null>(null);
+	const [dropConfirmation, setDropConfirmation] = useState<DropConfirmation | null>(null);
+	const [republishConfirmation, setRepublishConfirmation] = useState<RepublishConfirmation | null>(null);
+	const [republishTargetScope, setRepublishTargetScope] = useStoredChoice<RepublishTargetScope>(
+		'republishTargetScope',
+		'all',
+		['all', 'loaded'],
+	);
 	const [dropSingleTarget, setDropSingleTarget] = useState<{
 		messageId: string | null;
 		sequenceNumber: string;
@@ -390,6 +408,7 @@ export function ViewerPage() {
 		return <Navigate replace to="/connect" />;
 	}
 	const activeMessages = stateFilteredRows.map(({ message }) => message);
+	const loadedDeadLetterCount = deadLetterViewer?.messages.length ?? 0;
 	// Drop/republish buttons stay disabled while any operation runs, including the row-removal
 	// animation window after a single republish succeeds (its pending actions are cleared by then).
 	const deadLetterOperationInProgress =
@@ -452,11 +471,11 @@ export function ViewerPage() {
 			setDeadLetterMode(false);
 			setDeadLetterViewer(null);
 			setRepublishPrompt(null);
-			setRepublishAllConfirmStrategy(null);
+			setRepublishConfirmation(null);
 			setRepublishOutcome(null);
 			setRepublishCancelled(false);
 			setRepublishErrorMessages([]);
-			setDropConfirmOpen(false);
+			setDropConfirmation(null);
 			setDropSingleTarget(null);
 			setDropOutcome(null);
 			setDropCancelled(false);
@@ -619,6 +638,7 @@ export function ViewerPage() {
 	};
 
 	const runRepublish = async (request: RepublishDeadLetterRequestDto, isBulk: boolean) => {
+		const selectedSequenceNumbers = request.sequenceNumbers == null ? null : [...request.sequenceNumbers];
 		const connectionGeneration = getConnectionGeneration();
 		startAction('republish');
 		setRepublishOutcome(null);
@@ -632,7 +652,12 @@ export function ViewerPage() {
 		const bulkAbortController = isBulk ? new AbortController() : null;
 		if (isBulk) {
 			setBulkOperationLock(true);
-			setBulkProgress({ operation: 'republish', processed: 0, failed: 0 });
+			setBulkProgress({
+				operation: 'republish',
+				processed: 0,
+				failed: 0,
+				...(selectedSequenceNumbers !== null ? { totalTargets: selectedSequenceNumbers.length } : {}),
+			});
 			bulkAbortControllerRef.current = bulkAbortController;
 		}
 
@@ -641,12 +666,14 @@ export function ViewerPage() {
 		let detail: string | null = null;
 		let allStepsSucceeded = true;
 		let cancelled = false;
-		// The bulk run scope is the dead-letter count known when the run starts: the run republishes at
-		// most that many messages, so copies re-dead-lettered by the run itself (behind a slow
-		// connection) or messages added to the queue afterwards are left in the dead-letter queue
-		// instead of looping the run. An unknown count (null, e.g. the emulator) keeps the former
-		// termination; the drop operation intentionally stays unbounded.
-		const bulkRunScope = isBulk ? (deadLetterViewer?.totalMessageCount ?? null) : null;
+		// All-message republish is scoped to the known queue count so new or re-dead-lettered copies
+		// are not picked up by later steps. Loaded republish instead uses the frozen sequence set size.
+		const bulkRunScope = isBulk
+			? selectedSequenceNumbers !== null
+				? selectedSequenceNumbers.length
+				: deadLetterViewer?.totalMessageCount ?? null
+			: null;
+		let selectedSequenceOffset = 0;
 
 		try {
 			// A bulk republish runs as a sequence of bounded requests; the loop stops when the run scope
@@ -655,15 +682,26 @@ export function ViewerPage() {
 			// copies), or when the user cancels. Single-message republish stays one unbounded request.
 			while (true) {
 				const runScopeRemaining =
-					isBulk && bulkRunScope !== null ? bulkRunScope - totalAffected - totalFailed : null;
+					isBulk && bulkRunScope !== null
+						? bulkRunScope - (selectedSequenceNumbers !== null ? selectedSequenceOffset : totalAffected + totalFailed)
+						: null;
 				if (runScopeRemaining !== null && runScopeRemaining <= 0) {
+					break;
+				}
+
+				const selectedSequenceBatch = selectedSequenceNumbers === null
+					? null
+					: selectedSequenceNumbers.slice(selectedSequenceOffset, selectedSequenceOffset + BULK_STEP_SIZE);
+				if (selectedSequenceBatch !== null && selectedSequenceBatch.length === 0) {
 					break;
 				}
 
 				let step: RepublishDeadLetterResponseDto;
 				try {
 					step = await serviceBusApi.republishDeadLetter(
-						isBulk
+						selectedSequenceBatch !== null
+							? { ...request, sequenceNumbers: selectedSequenceBatch }
+							: isBulk
 							? {
 								...request,
 								maxCount:
@@ -685,6 +723,9 @@ export function ViewerPage() {
 				}
 				totalAffected += step.affectedCount;
 				totalFailed += step.failedCount;
+				if (selectedSequenceBatch !== null) {
+					selectedSequenceOffset += selectedSequenceBatch.length;
+				}
 				allStepsSucceeded = allStepsSucceeded && step.succeeded;
 				detail = step.detail ?? detail;
 
@@ -692,7 +733,12 @@ export function ViewerPage() {
 					break;
 				}
 
-				setBulkProgress({ operation: 'republish', processed: totalAffected + totalFailed, failed: totalFailed });
+				setBulkProgress({
+					operation: 'republish',
+					processed: selectedSequenceNumbers !== null ? selectedSequenceOffset : totalAffected + totalFailed,
+					failed: totalFailed,
+					...(selectedSequenceNumbers !== null ? { totalTargets: selectedSequenceNumbers.length } : {}),
+				});
 
 				if (bulkCancelRequestedRef.current) {
 					cancelled = true;
@@ -708,6 +754,14 @@ export function ViewerPage() {
 				if (!step.succeeded) {
 					break;
 				}
+
+				if (selectedSequenceNumbers !== null && selectedSequenceOffset < selectedSequenceNumbers.length) {
+					await yieldToBrowser();
+					if (bulkCancelRequestedRef.current) {
+						cancelled = true;
+						break;
+					}
+				}
 			}
 
 			const republishSucceeded = !cancelled && allStepsSucceeded;
@@ -720,7 +774,11 @@ export function ViewerPage() {
 			}
 
 			if (isBulk && republishSucceeded) {
-				setBulkSuccessMessage('All dead-lettered messages republished.');
+				setBulkSuccessMessage(
+					selectedSequenceNumbers === null
+						? 'All dead-lettered messages republished.'
+						: `${selectedSequenceNumbers.length} loaded dead-lettered message${selectedSequenceNumbers.length === 1 ? '' : 's'} republished.`,
+				);
 			} else {
 				setRepublishCancelled(cancelled);
 				setRepublishOutcome({
@@ -815,25 +873,47 @@ export function ViewerPage() {
 		startSingleRepublish(sequenceNumber, messageId, strategy);
 	};
 
-	const handleBulkStrategyPick = (strategy: RepublishMessageIdStrategy) => {
-		setBulkOperationLock(true);
-		setRepublishAllConfirmStrategy(strategy);
+	const handleRepublishScopePick = (scope: RepublishTargetScope) => {
+		setRepublishTargetScope(scope);
 	};
 
-	const handleRepublishAllConfirm = () => {
-		const strategy = republishAllConfirmStrategy;
-		setRepublishAllConfirmStrategy(null);
-
-		if (strategy !== null) {
-			void runRepublish({ messageId: null, strategy, manualMessageId: null }, true);
-		} else {
-			setBulkOperationLock(false);
+	const handleRepublishStrategyPick = (strategy: RepublishMessageIdStrategy) => {
+		const sequenceNumbers = republishTargetScope === 'loaded'
+			? (deadLetterViewer?.messages ?? []).map((message) => message.properties.sequenceNumber)
+			: null;
+		if (sequenceNumbers !== null && sequenceNumbers.length === 0) {
+			return;
 		}
+
+		setBulkOperationLock(true);
+		setRepublishConfirmation({ strategy, sequenceNumbers });
 	};
 
-	const handleRepublishAllCancel = () => {
+	const handleRepublishConfirm = () => {
+		const confirmation = republishConfirmation;
+		setRepublishConfirmation(null);
+
+		if (confirmation === null) {
+			setBulkOperationLock(false);
+			return;
+		}
+
+		void runRepublish(
+			confirmation.sequenceNumbers === null
+				? { messageId: null, strategy: confirmation.strategy, manualMessageId: null }
+				: {
+					messageId: null,
+					strategy: confirmation.strategy,
+					manualMessageId: null,
+					sequenceNumbers: confirmation.sequenceNumbers,
+				},
+			true,
+		);
+	};
+
+	const handleRepublishCancel = () => {
 		setBulkOperationLock(false);
-		setRepublishAllConfirmStrategy(null);
+		setRepublishConfirmation(null);
 	};
 
 	const handleRepublishPromptCancel = () => {
@@ -850,7 +930,12 @@ export function ViewerPage() {
 		startSingleRepublish(prompt.sequenceNumber, prompt.messageId, 'Manual', manualMessageId);
 	};
 
-	const runDrop = async (messageId: string | null, sequenceNumber: string | null = null) => {
+	const runDrop = async (
+		messageId: string | null,
+		sequenceNumber: string | null = null,
+		requestedSequenceNumbers: readonly string[] | null = null,
+	) => {
+		const selectedSequenceNumbers = requestedSequenceNumbers === null ? null : [...requestedSequenceNumbers];
 		// The exact broker sequence number marks a single-message drop, so a null message id no longer
 		// turns a row action into a bulk drop.
 		const isBulk = sequenceNumber === null;
@@ -867,7 +952,12 @@ export function ViewerPage() {
 		const bulkAbortController = isBulk ? new AbortController() : null;
 		if (isBulk) {
 			setBulkOperationLock(true);
-			setBulkProgress({ operation: 'drop', processed: 0, failed: 0 });
+			setBulkProgress({
+				operation: 'drop',
+				processed: 0,
+				failed: 0,
+				...(selectedSequenceNumbers !== null ? { totalTargets: selectedSequenceNumbers.length } : {}),
+			});
 			bulkAbortControllerRef.current = bulkAbortController;
 		}
 
@@ -876,6 +966,7 @@ export function ViewerPage() {
 		let detail: string | null = null;
 		let allStepsSucceeded = true;
 		let cancelled = false;
+		let selectedSequenceOffset = 0;
 
 		try {
 			// A bulk drop runs as a sequence of bounded requests; the loop stops when a step processes
@@ -883,10 +974,19 @@ export function ViewerPage() {
 			// retries cannot make progress), or when the user cancels. Single-message drop stays one
 			// unbounded request.
 			while (true) {
+				const selectedSequenceBatch = selectedSequenceNumbers === null
+					? null
+					: selectedSequenceNumbers.slice(selectedSequenceOffset, selectedSequenceOffset + BULK_STEP_SIZE);
+				if (selectedSequenceBatch !== null && selectedSequenceBatch.length === 0) {
+					break;
+				}
+
 				let step: DropDeadLettersResponseDto;
 				try {
 					step = await serviceBusApi.dropDeadLetters(
-						isBulk
+						selectedSequenceBatch !== null
+							? { messageId: null, sequenceNumbers: selectedSequenceBatch }
+							: isBulk
 							? { messageId: null, sequenceNumber: null, maxCount: BULK_STEP_SIZE }
 							: { messageId, sequenceNumber },
 						bulkAbortController?.signal,
@@ -902,6 +1002,9 @@ export function ViewerPage() {
 				}
 				totalAffected += step.affectedCount;
 				totalFailed += step.failedCount;
+				if (selectedSequenceBatch !== null) {
+					selectedSequenceOffset += selectedSequenceBatch.length;
+				}
 				allStepsSucceeded = allStepsSucceeded && step.succeeded;
 				detail = step.detail ?? detail;
 
@@ -909,7 +1012,12 @@ export function ViewerPage() {
 					break;
 				}
 
-				setBulkProgress({ operation: 'drop', processed: totalAffected + totalFailed, failed: totalFailed });
+				setBulkProgress({
+					operation: 'drop',
+					processed: selectedSequenceNumbers !== null ? selectedSequenceOffset : totalAffected + totalFailed,
+					failed: totalFailed,
+					...(selectedSequenceNumbers !== null ? { totalTargets: selectedSequenceNumbers.length } : {}),
+				});
 
 				if (bulkCancelRequestedRef.current) {
 					cancelled = true;
@@ -925,6 +1033,14 @@ export function ViewerPage() {
 				if (!step.succeeded) {
 					break;
 				}
+
+				if (selectedSequenceNumbers !== null && selectedSequenceOffset < selectedSequenceNumbers.length) {
+					await yieldToBrowser();
+					if (bulkCancelRequestedRef.current) {
+						cancelled = true;
+						break;
+					}
+				}
 			}
 
 			const dropSucceeded = !cancelled && allStepsSucceeded;
@@ -937,7 +1053,11 @@ export function ViewerPage() {
 			}
 
 			if (isBulk && dropSucceeded) {
-				setBulkSuccessMessage('All dead-lettered messages dropped.');
+				setBulkSuccessMessage(
+					selectedSequenceNumbers === null
+						? 'All dead-lettered messages dropped.'
+						: `${selectedSequenceNumbers.length} loaded dead-lettered message${selectedSequenceNumbers.length === 1 ? '' : 's'} dropped.`,
+				);
 			} else {
 				setDropCancelled(cancelled);
 				setDropOutcome({
@@ -1071,14 +1191,36 @@ export function ViewerPage() {
 		setDropSingleTarget(null);
 	};
 
-	const handleDropAllConfirm = () => {
-		setDropConfirmOpen(false);
-		void runDrop(null);
+	const handleDropConfirm = () => {
+		const confirmation = dropConfirmation;
+		setDropConfirmation(null);
+
+		if (confirmation === null) {
+			setBulkOperationLock(false);
+			return;
+		}
+
+		if (confirmation.sequenceNumbers === null) {
+			void runDrop(null);
+		} else {
+			void runDrop(null, null, confirmation.sequenceNumbers);
+		}
 	};
 
-	const handleDropAllCancel = () => {
+	const handleDropCancel = () => {
 		setBulkOperationLock(false);
-		setDropConfirmOpen(false);
+		setDropConfirmation(null);
+	};
+
+	const handleDropScopePick = (target: 'all' | 'loaded') => {
+		const sequenceNumbers = target === 'loaded'
+			? (deadLetterViewer?.messages ?? []).map((message) => message.properties.sequenceNumber)
+			: null;
+		if (sequenceNumbers !== null && sequenceNumbers.length === 0) {
+			return;
+		}
+		setBulkOperationLock(true);
+		setDropConfirmation({ sequenceNumbers });
 	};
 
 	const renderApplicationPropertiesTable = (
@@ -1216,33 +1358,48 @@ export function ViewerPage() {
 				buttonContent={
 					<>
 						<span className="material-icons-round text-sm">upload</span>
-						{isActionPending('republish') ? 'Republishing...' : 'Republish All'}
+						{isActionPending('republish') ? 'Republishing...' : 'Republish'}
 						<span className="material-icons-round text-sm">arrow_drop_down</span>
 					</>
 				}
+				buttonTitle="Republish"
 				disabled={deadLetterOperationInProgress || activeMessages.length === 0}
-				menuTitle="Republish"
+				menuTitle="Republish dead-letter messages"
+				selectionLabel="Republish scope"
+				selectionOptions={[
+					{ value: 'all', label: 'All' },
+					{ value: 'loaded', label: `Loaded (${loadedDeadLetterCount})` },
+				]}
+				selectionValue={republishTargetScope}
+				onSelectionPick={(value) => handleRepublishScopePick(value as RepublishTargetScope)}
 				options={bulkRepublishStrategyOptions}
-				onPick={handleBulkStrategyPick}
+				onPick={handleRepublishStrategyPick}
 			/>
-			<button
-				type="button"
-				className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 shadow-sm transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-rose-900 dark:hover:bg-rose-950/30 dark:hover:text-rose-300"
-				aria-busy={isActionPending('drop')}
-				disabled={
-					deadLetterOperationInProgress ||
-					activeMessages.length === 0
+			<ActionDropdownMenu<'all' | 'loaded'>
+				align="right"
+				ariaBusy={isActionPending('drop')}
+				buttonClassName="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 shadow-sm transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-rose-900 dark:hover:bg-rose-950/30 dark:hover:text-rose-300"
+				buttonContent={
+					<>
+						<span className="material-icons-round inline-block rotate-180 text-sm">upload</span>
+						{isActionPending('drop') ? 'Dropping...' : 'Drop'}
+						<span className="material-icons-round text-sm">arrow_drop_down</span>
+					</>
 				}
-				onClick={() => {
-					setBulkOperationLock(true);
-					setDropConfirmOpen(true);
-				}}
-			>
-				<span className="material-icons-round inline-block rotate-180 text-sm">
-					upload
-				</span>
-				{isActionPending('drop') ? 'Dropping...' : 'Drop All'}
-			</button>
+				buttonTitle="Drop"
+				disabled={deadLetterOperationInProgress || activeMessages.length === 0}
+				menuTitle="Drop dead-letter messages"
+				options={[
+					{ value: 'all', label: 'All', description: 'Drop every message in the dead-letter queue.' },
+					{
+						value: 'loaded',
+						label: `Loaded (${loadedDeadLetterCount})`,
+						description: 'Drop only messages currently loaded in the viewer.',
+						disabled: loadedDeadLetterCount === 0,
+					},
+				]}
+				onPick={handleDropScopePick}
+			/>
 		</>
 	);
 
@@ -1628,8 +1785,10 @@ export function ViewerPage() {
 											<span className="material-icons-round animate-spin text-sm text-brand-500">
 												refresh
 											</span>
-											{bulkProgress.operation === 'republish' ? 'Republishing' : 'Dropping'} dead-lettered
-											messages: {bulkProgress.processed} processed, {bulkProgress.failed} failed
+											{bulkProgress.operation === 'republish' ? 'Republishing' : 'Dropping'}
+											{bulkProgress.totalTargets !== undefined
+												? ` loaded messages: ${bulkProgress.processed} of ${bulkProgress.totalTargets} targeted, ${bulkProgress.failed} failed`
+												: ` dead-lettered messages: ${bulkProgress.processed} processed, ${bulkProgress.failed} failed`}
 										</div>
 										<button
 											type="button"
@@ -1879,19 +2038,21 @@ export function ViewerPage() {
 					/>
 				) : null}
 
-				{republishAllConfirmStrategy !== null ? (
-					<RepublishAllConfirmPrompt
-						onCancel={handleRepublishAllCancel}
-						onConfirm={handleRepublishAllConfirm}
-						visibleCount={deadLetterViewer?.messages.length ?? 0}
+				{republishConfirmation !== null ? (
+					<RepublishConfirmPrompt
+						onCancel={handleRepublishCancel}
+						onConfirm={handleRepublishConfirm}
+						target={republishConfirmation.sequenceNumbers === null ? 'all' : 'loaded'}
+						targetCount={republishConfirmation.sequenceNumbers?.length ?? loadedDeadLetterCount}
 					/>
 				) : null}
 
-				{dropConfirmOpen ? (
-					<DropAllConfirmPrompt
-						onCancel={handleDropAllCancel}
-						onConfirm={handleDropAllConfirm}
-						visibleCount={deadLetterViewer?.messages.length ?? 0}
+				{dropConfirmation !== null ? (
+					<DropConfirmPrompt
+						onCancel={handleDropCancel}
+						onConfirm={handleDropConfirm}
+						target={dropConfirmation.sequenceNumbers === null ? 'all' : 'loaded'}
+						targetCount={dropConfirmation.sequenceNumbers?.length ?? loadedDeadLetterCount}
 					/>
 				) : null}
 

@@ -31,32 +31,44 @@ export function DropSingleConfirmPrompt({
 	);
 }
 
-interface DropAllConfirmPromptProps {
+interface DropConfirmPromptProps {
 	onCancel: () => void;
 	onConfirm: () => void;
-	visibleCount: number;
+	target: 'all' | 'loaded';
+	targetCount: number;
 }
 
-export function DropAllConfirmPrompt({
+export function DropConfirmPrompt({
 	onCancel,
 	onConfirm,
-	visibleCount,
-}: DropAllConfirmPromptProps) {
+	target,
+	targetCount,
+}: DropConfirmPromptProps) {
+	const isLoadedTarget = target === 'loaded';
+
 	return (
 		<PromptDialogShell
 			confirmClassName={dropConfirmClassName}
-			confirmLabel="Drop All"
-			description="This permanently deletes every dead-lettered message in the selected entity's dead-letter queue. The deleted messages cannot be recovered or republished."
+			confirmLabel={isLoadedTarget ? 'Drop Loaded' : 'Drop All'}
+			description={isLoadedTarget
+				? 'This permanently deletes the dead-lettered messages currently loaded in the viewer. Messages outside that loaded set are left untouched.'
+				: "This permanently deletes every dead-lettered message in the selected entity's dead-letter queue. The deleted messages cannot be recovered or republished."}
 			onCancel={onCancel}
 			onConfirm={onConfirm}
-			title="Drop all dead-lettered messages?"
+			title={isLoadedTarget ? 'Drop loaded dead-letter messages?' : 'Drop all dead-lettered messages?'}
 		>
-			<p className="text-xs text-slate-500 dark:text-slate-400">
-				{visibleCount} message{visibleCount === 1 ? '' : 's'}{' '}
-				{visibleCount === 1 ? 'is' : 'are'} currently visible. The drop applies
-				to the entire dead-letter queue, including messages beyond the visible
-				page.
-			</p>
+			{isLoadedTarget ? (
+				<p className="text-xs text-slate-500 dark:text-slate-400">
+					Exactly {targetCount} loaded message{targetCount === 1 ? '' : 's'} will be permanently deleted.
+				</p>
+			) : (
+				<p className="text-xs text-slate-500 dark:text-slate-400">
+					{targetCount} message{targetCount === 1 ? '' : 's'}{' '}
+					{targetCount === 1 ? 'is' : 'are'} currently visible. The drop applies
+					to the entire dead-letter queue, including messages beyond the visible
+					page.
+				</p>
+			)}
 		</PromptDialogShell>
 	);
 }

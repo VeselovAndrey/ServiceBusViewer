@@ -269,31 +269,43 @@ export function RepublishManualIdPrompt({
 	);
 }
 
-interface RepublishAllConfirmPromptProps {
+interface RepublishConfirmPromptProps {
 	onCancel: () => void;
 	onConfirm: () => void;
-	visibleCount: number;
+	target: 'all' | 'loaded';
+	targetCount: number;
 }
 
-export function RepublishAllConfirmPrompt({
+export function RepublishConfirmPrompt({
 	onCancel,
 	onConfirm,
-	visibleCount,
-}: RepublishAllConfirmPromptProps) {
+	target,
+	targetCount,
+}: RepublishConfirmPromptProps) {
+	const isLoadedTarget = target === 'loaded';
+
 	return (
 		<PromptDialogShell
-			confirmLabel="Republish All"
-			description="This republishes every dead-lettered message in the selected entity's dead-letter queue back to the original entity."
+			confirmLabel={isLoadedTarget ? 'Republish Loaded' : 'Republish All'}
+			description={isLoadedTarget
+				? 'This republishes the dead-lettered messages currently loaded in the viewer back to the original entity. Messages outside that loaded set are left untouched.'
+				: "This republishes every dead-lettered message in the selected entity's dead-letter queue back to the original entity."}
 			onCancel={onCancel}
 			onConfirm={onConfirm}
-			title="Republish all dead-lettered messages?"
+			title={isLoadedTarget ? 'Republish loaded dead-letter messages?' : 'Republish all dead-lettered messages?'}
 		>
-			<p className="text-xs text-slate-500 dark:text-slate-400">
-				{visibleCount} message{visibleCount === 1 ? '' : 's'}{' '}
-				{visibleCount === 1 ? 'is' : 'are'} currently visible. The republish applies
-				to the entire dead-letter queue, including messages beyond the visible
-				page.
-			</p>
+			{isLoadedTarget ? (
+				<p className="text-xs text-slate-500 dark:text-slate-400">
+					Exactly {targetCount} loaded message{targetCount === 1 ? '' : 's'} will be republished. Manual message IDs are unavailable for a multi-message action.
+				</p>
+			) : (
+				<p className="text-xs text-slate-500 dark:text-slate-400">
+					{targetCount} message{targetCount === 1 ? '' : 's'}{' '}
+					{targetCount === 1 ? 'is' : 'are'} currently visible. The republish applies
+					to the entire dead-letter queue, including messages beyond the visible
+					page.
+				</p>
+			)}
 		</PromptDialogShell>
 	);
 }
