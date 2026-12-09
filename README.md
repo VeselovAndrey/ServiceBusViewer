@@ -10,8 +10,8 @@ The repository also includes the `SolidCode.Aspire.Hosting.ServiceBusViewer` Asp
 - Browse queues, topics, subscriptions, entity properties, and subscription filters.
 - Peek and receive messages from queues or topic subscriptions, including session-enabled entities, with a configurable peek count (presets 1-100 or a custom value up to 500) persisted in the browser.
 - View the selected entity's dead-lettered messages with their dead-letter reason and source, and refresh the dead-letter list as the queue's contents change.
-- Republish dead-lettered messages to the original entity, one at a time or in bulk, choosing how the republished copy's message id is assigned.
-- Drop dead-lettered messages, one at a time or the entire dead-letter queue with a confirmation, with the affected and failed counts reported for the operation.
+- Republish dead-lettered messages to the original entity, one at a time or in bulk. Bulk republish can target the whole queue or only the messages currently loaded in the viewer, and lets you choose how the copied message's id is assigned. The selected bulk scope is saved in the browser.
+- Drop dead-lettered messages individually or in bulk. Bulk Drop can target the whole queue or only the messages currently loaded in the viewer, with a confirmation and affected and failed counts reported for the operation.
 - View message bodies, system properties, and application properties, with client-side JSON formatting.
 - Copy a received or peeked message body as plain text, or copy the full message as JSON including system and application properties.
 - Send messages to queues or topics with system properties and typed application properties.
@@ -106,6 +106,10 @@ Tabs that share the same browser cookie jar also share the same Service Bus View
 
 ## Version history
 
+## 1.4.0 (2026-12-09)
+
+- **Added:** Bulk Drop and Republish can target only the messages currently loaded in the dead-letter viewer, using their captured sequence numbers through bounded batches with progress and cancellation.
+
 ## 1.3.0 (2026-11-29)
 
 - **Added** **Save as file** to download received, peeked, and dead-letter messages as full JSON, and **Load from file** to replace the send draft with a saved JSON message for review and editing before sending.
@@ -116,11 +120,6 @@ Tabs that share the same browser cookie jar also share the same Service Bus View
 - **Changed:** Updated the backend, AppHost, and test projects to .NET 11, and moved the container runtime and CI SDK to .NET 11.
 - **Changed:** Added .NET 11 support to the Aspire hosting package while retaining its .NET 10 target.
 - **Changed:** Windows desktop bundles and downloads now use `win-<arch>` names (such as `win-x64`) instead of `win32-<arch>`.
-
-## 1.2.1 (2026-11-13)
-
-- **Added:** GitHub-generated release notes and VirusTotal report links with scan status for each download.
-- **Fixed:** Releases include the Ubuntu 24.04 amd64 `.deb` installer alongside the desktop archives.
 
 See the [full changelog](CHANGELOG.md) for the complete version history.
 

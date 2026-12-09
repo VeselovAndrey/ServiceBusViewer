@@ -243,6 +243,7 @@ export interface RepublishDeadLetterRequestDto {
 	strategy: RepublishMessageIdStrategy;
 	manualMessageId: string | null;
 	maxCount?: number | null;
+	sequenceNumbers?: string[] | null;
 }
 
 export interface RepublishDeadLetterResponseDto {
@@ -256,6 +257,7 @@ export interface DropDeadLettersRequestDto {
 	messageId: string | null;
 	sequenceNumber?: string | null;
 	maxCount?: number | null;
+	sequenceNumbers?: string[] | null;
 }
 
 export interface DropDeadLettersResponseDto {

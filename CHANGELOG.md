@@ -1,5 +1,9 @@
 # Service Bus Viewer Version History
 
+## 1.4.0 (2026-12-09)
+
+- **Added:** Bulk Drop and Republish can target either the entire dead-letter queue or only the messages currently loaded in the viewer. Loaded operations use the captured broker sequence numbers across bounded batches and retain progress and cancellation behavior.
+
 ## 1.3.0 (2026-11-29)
 
 - **Added** **Save as file** to download received, peeked, and dead-letter messages as full JSON, and **Load from file** to replace the send draft with a saved JSON message for review and editing before sending.

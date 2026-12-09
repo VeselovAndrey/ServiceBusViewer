@@ -284,6 +284,117 @@ public sealed class ServiceBusConnectionTests
 	}
 
 	[Fact]
+	public async Task ServiceBusConnection_DropDeadLetterMessagesAsync_SelectedSequencesSpanningBatches_CompletesOnlyRequestedSequences()
+	{
+		// Arrange
+		const string queueName = "queue-a";
+		ServiceBusClient client = Substitute.For<ServiceBusClient>();
+		ServiceBusReceiver receiver = Substitute.For<ServiceBusReceiver>();
+		ServiceBusReceivedMessage[] messages = [
+			ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 1),
+			ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 2),
+			ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: null, sequenceNumber: 3),
+			ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 4),
+			ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: null, sequenceNumber: 5),
+			ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "other", sequenceNumber: 6),
+			ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: null, sequenceNumber: 7),
+			ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 8),
+			ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: null, sequenceNumber: 9),
+			ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 10),
+			ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 11),
+			ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: null, sequenceNumber: 12)
+		];
+		IReadOnlyList<ServiceBusReceivedMessage> firstBatch = messages[..10];
+		IReadOnlyList<ServiceBusReceivedMessage> secondBatch = messages[10..];
+		IReadOnlyCollection<long> sequenceNumbers = [2, 2, 12];
+		client.CreateReceiver(queueName, Arg.Any<ServiceBusReceiverOptions>()).Returns(receiver);
+		receiver.ReceiveMessagesAsync(10, Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>()).Returns(firstBatch, secondBatch);
+		await using var connection = CreateConnection(client, EntitiesData.CreateQueueProperties(queueName));
+
+		// Act
+		DeadLetterOperationResult result = await connection.DropDeadLetterMessagesAsync(new QueueEntityId(queueName), sequenceNumbers, CancellationToken.None);
+
+		// Assert
+		Assert.Equal(new DeadLetterOperationResult(true, 2, 0, null), result);
+		await receiver.Received(2).ReceiveMessagesAsync(10, Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>());
+		for (int index = 0; index < messages.Length; index++) {
+			if (index is 1 or 11)
+				await receiver.Received(1).CompleteMessageAsync(messages[index], Arg.Any<CancellationToken>());
+			else
+				await receiver.Received(1).AbandonMessageAsync(messages[index], propertiesToModify: null, Arg.Any<CancellationToken>());
+		}
+	}
+
+	[Fact]
+	public async Task ServiceBusConnection_RepublishDeadLetterMessagesAsync_SelectedSequencesWithDuplicateAndNullIds_RepublishesOnlyRequestedSequences()
+	{
+		// Arrange
+		const string queueName = "queue-a";
+		ServiceBusClient client = Substitute.For<ServiceBusClient>();
+		ServiceBusReceiver receiver = Substitute.For<ServiceBusReceiver>();
+		ServiceBusSender sender = Substitute.For<ServiceBusSender>();
+		ServiceBusReceivedMessage first = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 1, body: BinaryData.FromString("unselected-duplicate"));
+		ServiceBusReceivedMessage second = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 2, body: BinaryData.FromString("selected-duplicate"));
+		ServiceBusReceivedMessage third = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: null, sequenceNumber: 3, body: BinaryData.FromString("unselected-null"));
+		ServiceBusReceivedMessage fourth = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: null, sequenceNumber: 4, body: BinaryData.FromString("selected-null"));
+		IReadOnlyList<ServiceBusReceivedMessage> batch = [first, second, third, fourth];
+		IReadOnlyCollection<long> sequenceNumbers = [2, 4];
+		List<ServiceBusMessage> sentMessages = [];
+		client.CreateReceiver(queueName, Arg.Any<ServiceBusReceiverOptions>()).Returns(receiver);
+		client.CreateSender(queueName).Returns(sender);
+		receiver.ReceiveMessagesAsync(10, Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>()).Returns(batch);
+		sender.SendMessageAsync(Arg.Any<ServiceBusMessage>(), Arg.Any<CancellationToken>()).Returns(callInfo => {
+			sentMessages.Add(callInfo.Arg<ServiceBusMessage>());
+			return Task.CompletedTask;
+		});
+		await using var connection = CreateConnection(client, EntitiesData.CreateQueueProperties(queueName));
+
+		// Act
+		DeadLetterOperationResult result = await connection.RepublishDeadLetterMessagesAsync(new QueueEntityId(queueName), sequenceNumbers, RepublishMessageIdStrategy.GuidV7, CancellationToken.None);
+
+		// Assert
+		Assert.Equal(new DeadLetterOperationResult(true, 2, 0, null), result);
+		string[] expectedBodies = ["selected-duplicate", "selected-null"];
+		Assert.Equal(expectedBodies, sentMessages.Select(message => message.Body.ToString()));
+		Assert.All(sentMessages, message => Assert.False(string.IsNullOrWhiteSpace(message.MessageId)));
+		Assert.NotEqual(sentMessages[0].MessageId, sentMessages[1].MessageId);
+		await receiver.Received(1).CompleteMessageAsync(second, Arg.Any<CancellationToken>());
+		await receiver.Received(1).CompleteMessageAsync(fourth, Arg.Any<CancellationToken>());
+		await receiver.Received(1).AbandonMessageAsync(first, propertiesToModify: null, Arg.Any<CancellationToken>());
+		await receiver.Received(1).AbandonMessageAsync(third, propertiesToModify: null, Arg.Any<CancellationToken>());
+	}
+
+	[Fact]
+	public async Task ServiceBusConnection_DropDeadLetterMessagesAsync_SelectedSequencesMissing_DoesNotProcessReplacementMessages()
+	{
+		// Arrange
+		const string queueName = "queue-a";
+		ServiceBusClient client = Substitute.For<ServiceBusClient>();
+		ServiceBusReceiver receiver = Substitute.For<ServiceBusReceiver>();
+		ServiceBusReceivedMessage earlierMessage = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 1);
+		ServiceBusReceivedMessage replacementMessage = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 3);
+		IReadOnlyList<ServiceBusReceivedMessage> firstBatch = [earlierMessage];
+		IReadOnlyList<ServiceBusReceivedMessage> replacementBatch = [replacementMessage];
+		IReadOnlyList<ServiceBusReceivedMessage> emptyBatch = [];
+		IReadOnlyCollection<long> sequenceNumbers = [2, 999];
+		client.CreateReceiver(queueName, Arg.Any<ServiceBusReceiverOptions>()).Returns(receiver);
+		receiver.ReceiveMessagesAsync(10, Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>()).Returns(firstBatch, replacementBatch, emptyBatch);
+		await using var connection = CreateConnection(client, EntitiesData.CreateQueueProperties(queueName));
+
+		// Act
+		DeadLetterOperationResult result = await connection.DropDeadLetterMessagesAsync(new QueueEntityId(queueName), sequenceNumbers, CancellationToken.None);
+
+		// Assert
+		Assert.False(result.Succeeded);
+		Assert.Equal(0, result.AffectedCount);
+		Assert.Equal(0, result.FailedCount);
+		Assert.Contains("2, 999", result.Detail);
+		await receiver.DidNotReceive().CompleteMessageAsync(Arg.Any<ServiceBusReceivedMessage>(), Arg.Any<CancellationToken>());
+		await receiver.Received(1).AbandonMessageAsync(earlierMessage, propertiesToModify: null, Arg.Any<CancellationToken>());
+		await receiver.Received(1).AbandonMessageAsync(replacementMessage, propertiesToModify: null, Arg.Any<CancellationToken>());
+	}
+
+	[Fact]
 	public async Task ServiceBusConnection_DropDeadLetterMessagesAsync_LegacyMessageIdRequest_CompletesOnlyFirstMatch()
 	{
 		// Arrange

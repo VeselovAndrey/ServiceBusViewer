@@ -430,6 +430,53 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 		return result;
 	}
 
+	public async Task<DeadLetterOperationResult> RepublishDeadLetterMessagesAsync(
+		EntityId entityId,
+		IReadOnlyCollection<long> sequenceNumbers,
+		RepublishMessageIdStrategy strategy,
+		CancellationToken cancellationToken)
+	{
+		ObjectDisposedException.ThrowIf(_disposed, this);
+
+		if (sequenceNumbers.Count is 0)
+			throw new ArgumentException("At least one sequence number is required.", nameof(sequenceNumbers));
+
+		if (strategy is RepublishMessageIdStrategy.Manual)
+			throw new ArgumentException("A custom message id strategy is not supported when republishing selected messages.", nameof(strategy));
+
+		EntityProperties entity = GetEntityProperties(entityId);
+		await using ServiceBusReceiver receiver = GetDeadLetterReceiver(entity);
+		await using ServiceBusSender sender = GetSender(entity);
+
+		return await ProcessSelectedDeadLetterSequencesAsync(
+			receiver,
+			sequenceNumbers,
+			"republished",
+			(message, token) => RepublishMessageAsync(receiver, sender, message, strategy, null, token),
+			cancellationToken);
+	}
+
+	public async Task<DeadLetterOperationResult> DropDeadLetterMessagesAsync(
+		EntityId entityId,
+		IReadOnlyCollection<long> sequenceNumbers,
+		CancellationToken cancellationToken)
+	{
+		ObjectDisposedException.ThrowIf(_disposed, this);
+
+		if (sequenceNumbers.Count is 0)
+			throw new ArgumentException("At least one sequence number is required.", nameof(sequenceNumbers));
+
+		EntityProperties entity = GetEntityProperties(entityId);
+		await using ServiceBusReceiver receiver = GetDeadLetterReceiver(entity);
+
+		return await ProcessSelectedDeadLetterSequencesAsync(
+			receiver,
+			sequenceNumbers,
+			"dropped",
+			(message, token) => DropDeadLetterMessageAsync(receiver, message, token),
+			cancellationToken);
+	}
+
 	public async Task<ReceivedMessage?> ReceiveMessageAsync(EntityId entityId, string? sessionId, CancellationToken cancellationToken)
 	{
 		ObjectDisposedException.ThrowIf(_disposed, this);
@@ -619,6 +666,77 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 	// The bound applies to bulk operations only and counts every processed message, whether it succeeded or failed.
 	private static bool IsBulkBoundReached(bool isBulk, int? maxMessages, int affectedCount, int failedCount)
 		=> isBulk && maxMessages is not null && affectedCount + failedCount >= maxMessages.Value;
+
+	private static async Task<DeadLetterOperationResult> ProcessSelectedDeadLetterSequencesAsync(
+		ServiceBusReceiver receiver,
+		IReadOnlyCollection<long> sequenceNumbers,
+		string operationVerb,
+		Func<ServiceBusReceivedMessage, CancellationToken, Task<(bool Succeeded, string? FailureDetail)>> processMessageAsync,
+		CancellationToken cancellationToken)
+	{
+		HashSet<long> unresolvedSequenceNumbers = [.. sequenceNumbers];
+		List<ServiceBusReceivedMessage> messagesToAbandon = [];
+		List<string> failureDetails = [];
+		int affectedCount = 0;
+		int failedCount = 0;
+
+		while (unresolvedSequenceNumbers.Count > 0) {
+			IReadOnlyList<ServiceBusReceivedMessage> batch = await receiver.ReceiveMessagesAsync(10, maxWaitTime: _deadLetterReceiveWaitTime, cancellationToken: cancellationToken);
+			if (batch.Count is 0)
+				break;
+
+			foreach (ServiceBusReceivedMessage message in batch) {
+				if (!unresolvedSequenceNumbers.Remove(message.SequenceNumber)) {
+					messagesToAbandon.Add(message);
+					continue;
+				}
+
+				(bool succeeded, string? failureDetail) = await processMessageAsync(message, cancellationToken);
+				if (succeeded) {
+					affectedCount++;
+				}
+				else {
+					failedCount++;
+
+					if (failureDetail is not null)
+						failureDetails.Add(failureDetail);
+				}
+			}
+		}
+
+		foreach (ServiceBusReceivedMessage message in messagesToAbandon)
+			await receiver.AbandonMessageAsync(message, propertiesToModify: null, cancellationToken);
+
+		return BuildSelectedSequenceOperationResult(unresolvedSequenceNumbers, operationVerb, affectedCount, failedCount, failureDetails);
+	}
+
+	private static DeadLetterOperationResult BuildSelectedSequenceOperationResult(
+		HashSet<long> missingSequenceNumbers,
+		string operationVerb,
+		int affectedCount,
+		int failedCount,
+		List<string> failureDetails)
+	{
+		if (failedCount is 0 && missingSequenceNumbers.Count is 0)
+			return new DeadLetterOperationResult(true, affectedCount, failedCount, null);
+
+		StringBuilder detail = new();
+		if (failedCount > 0) {
+			detail.Append(CultureInfo.InvariantCulture, $"{failedCount} of the requested message(s) could not be {operationVerb} and remain in the dead-letter queue.");
+
+			if (failureDetails.Count > 0)
+				detail.Append(CultureInfo.InvariantCulture, $" First failure: {failureDetails[0]}");
+		}
+
+		if (missingSequenceNumbers.Count > 0) {
+			if (detail.Length > 0)
+				detail.Append(' ');
+
+			detail.Append(CultureInfo.InvariantCulture, $"Message sequence number(s) were not found in the dead-letter queue: {string.Join(", ", missingSequenceNumbers.OrderBy(sequenceNumber => sequenceNumber))}.");
+		}
+
+		return new DeadLetterOperationResult(false, affectedCount, failedCount, detail.ToString());
+	}
 
 	private static DeadLetterOperationResult BuildDeadLetterOperationResult(
 		bool isBulk,

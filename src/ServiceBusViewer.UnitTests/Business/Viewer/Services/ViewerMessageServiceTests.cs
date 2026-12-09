@@ -379,4 +379,109 @@ public sealed class ViewerMessageServiceTests
 		// Assert
 		await connection.Received(1).RefreshEntityMessageCountsAsync(new QueueEntityId(queueName), Arg.Any<CancellationToken>());
 	}
+
+	[Fact]
+	public async Task ViewerMessageService_RepublishDeadLetterMessagesAsync_SelectedSequences_ForwardsSequencesAndStrategyAndRefreshesCounts()
+	{
+		// Arrange
+		const string queueName = "default-queue";
+		QueueEntityProperties queue = EntitiesData.CreateQueueProperties(queueName);
+		IReadOnlyCollection<long> sequenceNumbers = [101, 202, 303];
+		const RepublishMessageIdStrategy strategy = RepublishMessageIdStrategy.GuidV7;
+
+		IServiceBusConnection connection = Substitute.For<IServiceBusConnection>();
+		connection.GetEntityProperties(new QueueEntityId(queueName)).Returns(queue);
+		connection.RepublishDeadLetterMessagesAsync(new QueueEntityId(queueName), Arg.Any<IReadOnlyCollection<long>>(), Arg.Any<RepublishMessageIdStrategy>(), Arg.Any<CancellationToken>())
+			.Returns(new DeadLetterOperationResult(true, 3, 0, null));
+
+		var service = new ViewerMessageService(NullLogger<ViewerMessageService>.Instance);
+		using var sessionScope = new ViewerSessionScope();
+		IViewerSessionState session = sessionScope.State;
+		session.Connection = connection;
+		session.SelectedEntityId = new QueueEntityId(queueName);
+
+		// Act
+		await service.RepublishDeadLetterMessagesAsync(session, sequenceNumbers, strategy, CancellationToken.None);
+
+		// Assert
+		await connection.Received(1).RepublishDeadLetterMessagesAsync(
+			new QueueEntityId(queueName),
+			Arg.Is<IReadOnlyCollection<long>>(value => ReferenceEquals(value, sequenceNumbers)),
+			strategy,
+			Arg.Any<CancellationToken>());
+		await connection.Received(1).RefreshEntityMessageCountsAsync(new QueueEntityId(queueName), Arg.Any<CancellationToken>());
+	}
+
+	[Fact]
+	public async Task ViewerMessageService_DropDeadLetterMessagesAsync_SelectedSequences_ForwardsSequencesAndRefreshesCounts()
+	{
+		// Arrange
+		const string queueName = "default-queue";
+		IReadOnlyCollection<long> sequenceNumbers = [404, 505];
+
+		IServiceBusConnection connection = Substitute.For<IServiceBusConnection>();
+		connection.DropDeadLetterMessagesAsync(new QueueEntityId(queueName), Arg.Any<IReadOnlyCollection<long>>(), Arg.Any<CancellationToken>())
+			.Returns(new DeadLetterOperationResult(true, 2, 0, null));
+
+		var service = new ViewerMessageService(NullLogger<ViewerMessageService>.Instance);
+		using var sessionScope = new ViewerSessionScope();
+		IViewerSessionState session = sessionScope.State;
+		session.Connection = connection;
+		session.SelectedEntityId = new QueueEntityId(queueName);
+
+		// Act
+		await service.DropDeadLetterMessagesAsync(session, sequenceNumbers, CancellationToken.None);
+
+		// Assert
+		await connection.Received(1).DropDeadLetterMessagesAsync(
+			new QueueEntityId(queueName),
+			Arg.Is<IReadOnlyCollection<long>>(value => ReferenceEquals(value, sequenceNumbers)),
+			Arg.Any<CancellationToken>());
+		await connection.Received(1).RefreshEntityMessageCountsAsync(new QueueEntityId(queueName), Arg.Any<CancellationToken>());
+	}
+
+	[Fact]
+	public async Task ViewerMessageService_DropDeadLetterMessagesAsync_SelectedSequences_PropagatesCancellationToConnection()
+	{
+		// Arrange
+		const string queueName = "default-queue";
+		IReadOnlyCollection<long> sequenceNumbers = [606, 707];
+		using var cancellationTokenSource = new CancellationTokenSource();
+		TaskCompletionSource operationStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+		CancellationToken observedToken = default;
+
+		IServiceBusConnection connection = Substitute.For<IServiceBusConnection>();
+		connection.DropDeadLetterMessagesAsync(new QueueEntityId(queueName), Arg.Any<IReadOnlyCollection<long>>(), Arg.Any<CancellationToken>())
+			.Returns(callInfo => WaitForCancellationAsync(callInfo.Arg<CancellationToken>()));
+
+		var service = new ViewerMessageService(NullLogger<ViewerMessageService>.Instance);
+		using var sessionScope = new ViewerSessionScope();
+		IViewerSessionState session = sessionScope.State;
+		session.Connection = connection;
+		session.SelectedEntityId = new QueueEntityId(queueName);
+
+		async Task<DeadLetterOperationResult> WaitForCancellationAsync(CancellationToken token)
+		{
+			observedToken = token;
+			operationStarted.SetResult();
+			await Task.Delay(Timeout.Infinite, token);
+			return new DeadLetterOperationResult(false, 0, 0, null);
+		}
+		async Task CancelAfterOperationStartsAsync()
+		{
+			await operationStarted.Task;
+			cancellationTokenSource.Cancel();
+		}
+
+		Task cancellation = CancelAfterOperationStartsAsync();
+
+		// Act
+		Task<DeadLetterOperationResult> operation = service.DropDeadLetterMessagesAsync(session, sequenceNumbers, cancellationTokenSource.Token);
+
+		// Assert
+		await cancellation;
+		await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await operation);
+		Assert.True(observedToken.IsCancellationRequested);
+		await connection.DidNotReceive().RefreshEntityMessageCountsAsync(Arg.Any<EntityId>(), Arg.Any<CancellationToken>());
+	}
 }

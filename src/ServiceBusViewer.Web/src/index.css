@@ -41,6 +41,28 @@
   --color-brand-950: #172a44;
 }
 
+.action-menu-radio {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.action-menu-radio::before {
+  content: "" / "";
+  display: inline-grid;
+  flex: none;
+  inline-size: 1rem;
+  block-size: 1rem;
+  place-items: center;
+  border: 1px solid currentColor;
+	border-radius: 50%;
+}
+
+.action-menu-radio[aria-checked="true"]::before {
+  border-color: var(--color-brand-600);
+	background-image: radial-gradient(circle, var(--color-brand-600) 0 0.23rem, transparent 0.25rem);
+}
+
 /* Progressive enhancement: enables transitions between fixed lengths and intrinsic
    sizing keywords (e.g. height: 0 -> auto) for the send-form collapse. Browsers
    without support ignore this and toggle the size instantly. */

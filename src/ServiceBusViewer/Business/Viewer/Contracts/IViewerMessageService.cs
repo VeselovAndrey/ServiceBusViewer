@@ -50,6 +50,21 @@ public interface IViewerMessageService
 	/// <returns>The outcome summary of the drop operation.</returns>
 	Task<DeadLetterOperationResult> DropDeadLetterMessagesAsync(IViewerSessionState session, string? messageId, long? sequenceNumber, int? maxMessages, CancellationToken cancellationToken);
 
+	/// <summary>Republishes an explicitly selected set of dead-lettered messages to the original entity.</summary>
+	/// <param name="session">The viewer session state to use.</param>
+	/// <param name="sequenceNumbers">Exact broker sequence numbers captured from the currently loaded dead-letter message list.</param>
+	/// <param name="strategy">Message id strategy available for a bulk republish.</param>
+	/// <param name="cancellationToken">Optional <seealso cref="CancellationToken"/> to propagate notifications that the operation should be cancelled.</param>
+	/// <returns>The outcome summary for the explicitly selected messages.</returns>
+	Task<DeadLetterOperationResult> RepublishDeadLetterMessagesAsync(IViewerSessionState session, IReadOnlyCollection<long> sequenceNumbers, RepublishMessageIdStrategy strategy, CancellationToken cancellationToken);
+
+	/// <summary>Permanently deletes an explicitly selected set of dead-lettered messages without re-delivering them.</summary>
+	/// <param name="session">The viewer session state to use.</param>
+	/// <param name="sequenceNumbers">Exact broker sequence numbers captured from the currently loaded dead-letter message list.</param>
+	/// <param name="cancellationToken">Optional <seealso cref="CancellationToken"/> to propagate notifications that the operation should be cancelled.</param>
+	/// <returns>The outcome summary for the explicitly selected messages.</returns>
+	Task<DeadLetterOperationResult> DropDeadLetterMessagesAsync(IViewerSessionState session, IReadOnlyCollection<long> sequenceNumbers, CancellationToken cancellationToken);
+
 	/// <summary>Receives the next message from the currently selected entity.</summary>
 	/// <param name="session">The viewer session state to update.</param>
 	/// <param name="sessionId">Optional Service Bus session identifier used when the selected entity is session-enabled.</param>
