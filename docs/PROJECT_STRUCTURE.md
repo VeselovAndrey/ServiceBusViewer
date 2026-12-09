@@ -28,7 +28,7 @@ ServiceBusViewer/
 │  │  │  │  ├─ Connection/                   <-- Connect/disconnect endpoints
 │  │  │  │  ├─ Entities/                     <-- Queue/topic/subscription details endpoints
 │  │  │  │  └─ Viewer/                       <-- Viewer state, receive, refresh, peek-count update, dead-letter refresh, dead-letter republish, dead-letter drop, select, and send endpoints
-│  │  │  └─ Models/                          <-- API-facing models used at the HTTP boundary
+│  │  │  └─ Models/                          <-- API-facing models; viewer responses keep connection fields top-level and group selected-entity data under nullable SelectedEntityView
 │  │  ├─ Configuration/                      <-- Application-owned configuration adapters used by backend consumers
 │  │  │  ├─ ApplicationContainerConfiguration.cs <-- Backend service registration composition
 │  │  │  └─ Settings/                        <-- Environment-backed settings implementations registered by the composition root

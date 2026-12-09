@@ -116,6 +116,8 @@ export function ViewerPage() {
 	const selectionRequestRef = useRef(0);
 	const initialRefreshRequestRef = useRef(0);
 	const currentViewer = viewer;
+	const selectedEntity = currentViewer?.selectedEntity;
+	const displayedMessage = selectedEntity?.displayedMessage;
 	// Pending count per action: every in-flight operation is tracked independently, so a shorter
 	// action finishing (e.g. a Refresh) can never clear the busy state of a longer one that is still
 	// running (e.g. a bulk drop/republish). Counts stay balanced when the same action type overlaps.
@@ -148,7 +150,7 @@ export function ViewerPage() {
 	const [sendErrorMessages, setSendErrorMessages] = useState<string[]>([]);
 	const [selectionKey, setSelectionKey] = useState<string | null>(null);
 	const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
-	const [receiveSessionId, setReceiveSessionId] = useState(viewer?.receiveSessionId ?? '');
+	const [receiveSessionId, setReceiveSessionId] = useState(selectedEntity?.receiveSessionId ?? '');
 	const [deadLetterMode, setDeadLetterMode] = useState(false);
 	const [deadLetterViewer, setDeadLetterViewer] = useState<ViewerState | null>(null);
 	const [isInitialActiveRefreshPending, setIsInitialActiveRefreshPending] = useState(true);
@@ -251,8 +253,8 @@ export function ViewerPage() {
 	}, [getConnectionGeneration, sessionState?.isConnected, setViewerState]);
 
 	useEffect(() => {
-		setReceiveSessionId(viewer?.receiveSessionId ?? '');
-	}, [viewer?.receiveSessionId]);
+		setReceiveSessionId(selectedEntity?.receiveSessionId ?? '');
+	}, [selectedEntity?.receiveSessionId]);
 
 	const sendResultMessage = viewer?.sendResultMessage ?? null;
 
@@ -284,8 +286,8 @@ export function ViewerPage() {
 			return;
 		}
 
-		const detailsType = currentViewer?.topicName ? 'Topic' : 'Queue';
-		const detailsName = currentViewer?.topicName ?? currentViewer?.entityName;
+		const detailsType = selectedEntity?.topicName ? 'Topic' : 'Queue';
+		const detailsName = selectedEntity?.topicName ?? selectedEntity?.entityName;
 		if (!detailsName) {
 			return;
 		}
@@ -313,7 +315,7 @@ export function ViewerPage() {
 		return () => {
 			isDisposed = true;
 		};
-	}, [deadLetterMode, currentViewer?.topicName, currentViewer?.entityName]);
+	}, [deadLetterMode, selectedEntity?.topicName, selectedEntity?.entityName]);
 
 	const syncViewer = useCallback(
 		(nextViewer: ViewerState, connectionGeneration: number) => {
@@ -353,11 +355,11 @@ export function ViewerPage() {
 	);
 
 	const activeMessagePropertyRows = useMemo(() => {
-		if (!currentViewer?.displayedMessage) {
+		if (!displayedMessage) {
 			return [];
 		}
 
-		const properties = currentViewer.displayedMessage.properties;
+		const properties = displayedMessage.properties;
 		return [
 			['Content Type', formatNullable(properties.contentType, 'not set')],
 			['Time To Live', formatNullable(properties.timeToLive)],
@@ -367,7 +369,7 @@ export function ViewerPage() {
 			['To', formatNullable(properties.to)],
 			['Reply To', formatNullable(properties.replyTo)]
 		];
-	}, [currentViewer?.displayedMessage]);
+	}, [displayedMessage]);
 
 	const activeMessageSource = deadLetterMode
 		? deadLetterViewer
@@ -387,7 +389,7 @@ export function ViewerPage() {
 
 	// Preserve each message's original load index so row keys stay stable across filters and sorting.
 	const stateFilteredRows = useMemo(() =>
-		(activeMessageSource?.messages ?? [])
+		(activeMessageSource?.selectedEntity?.messages ?? [])
 			.map((message, loadIndex) => ({ loadIndex, message }))
 			.filter(({ message }) => effectiveStateFilter === 'all' || message.properties.state === effectiveStateFilter),
 	[activeMessageSource, effectiveStateFilter]);
@@ -408,21 +410,21 @@ export function ViewerPage() {
 		return <Navigate replace to="/connect" />;
 	}
 	const activeMessages = stateFilteredRows.map(({ message }) => message);
-	const loadedDeadLetterCount = deadLetterViewer?.messages.length ?? 0;
+	const loadedDeadLetterCount = deadLetterViewer?.selectedEntity?.messages.length ?? 0;
 	// Drop/republish buttons stay disabled while any operation runs, including the row-removal
 	// animation window after a single republish succeeds (its pending actions are cleared by then).
 	const deadLetterOperationInProgress =
 		selectionKey !== null || anyActionPending || removingSequenceNumbers.size > 0;
 	// With management access, the total count comes from runtime properties, so no full read is needed; it covers the live list and the dead-letter list alike.
-	const totalMessageCount = activeMessageSource?.totalMessageCount ?? null;
+	const totalMessageCount = activeMessageSource?.selectedEntity?.totalMessageCount ?? null;
 	const loadingMessage = isTopic ? 'Loading scheduled messages...' : 'Loading active messages...';
 	const peekedMessageSummary = isInitialActiveRefreshPending && !deadLetterMode
 		? loadingMessage
 		: effectiveStateFilter !== 'all'
 			? `${activeMessages.length} matching loaded messages`
-			: totalMessageCount !== null && activeMessageSource?.hasMoreMessages
+			: totalMessageCount !== null && activeMessageSource?.selectedEntity?.hasMoreMessages
 				? `Showing first ${activeMessages.length} of ${totalMessageCount}${deadLetterMode ? ' dead-lettered' : ''}`
-				: buildPeekedMessageSummary(activeMessages, activeMessageSource?.hasMoreMessages ?? false);
+				: buildPeekedMessageSummary(activeMessages, activeMessageSource?.selectedEntity?.hasMoreMessages ?? false);
 	const showScheduledEnqueue = activeMessages.some((message) =>
 		Boolean(message.properties.scheduledEnqueueTime),
 	);
@@ -467,7 +469,7 @@ export function ViewerPage() {
 
 			setExpandedRows(new Set());
 			setMessageSort(null);
-			setReceiveSessionId(nextViewer.receiveSessionId ?? '');
+			setReceiveSessionId(nextViewer.selectedEntity?.receiveSessionId ?? '');
 			setDeadLetterMode(false);
 			setDeadLetterViewer(null);
 			setRepublishPrompt(null);
@@ -512,7 +514,7 @@ export function ViewerPage() {
 				return;
 			}
 
-			setReceiveSessionId(nextViewer.receiveSessionId ?? '');
+			setReceiveSessionId(nextViewer.selectedEntity?.receiveSessionId ?? '');
 			setExpandedRows(new Set());
 			setMessageSort(null);
 		});
@@ -564,7 +566,7 @@ export function ViewerPage() {
 		await runAction('receive', async () => {
 			const connectionGeneration = getConnectionGeneration();
 			const nextViewer = await serviceBusApi.receive({
-				receiveSessionId: currentViewer?.requiresSession ? receiveSessionId : null,
+				receiveSessionId: selectedEntity?.requiresSession ? receiveSessionId : null,
 			});
 			if (!syncViewer(nextViewer, connectionGeneration)) {
 				return;
@@ -573,11 +575,11 @@ export function ViewerPage() {
 			// A newly received message must be visible even when the block is collapsed. Only an
 			// actually completed receive re-expands; session restores, refetches, and redisplays of
 			// the already displayed message never override a user-initiated collapse.
-			if (nextViewer.displayedMessage !== null) {
+			if (nextViewer.selectedEntity?.displayedMessage) {
 				setIsReceivedMessageOpen(true);
 			}
 
-			setReceiveSessionId(nextViewer.receiveSessionId ?? '');
+			setReceiveSessionId(nextViewer.selectedEntity?.receiveSessionId ?? '');
 			setExpandedRows(new Set());
 			setMessageSort(null);
 		});
@@ -614,7 +616,7 @@ export function ViewerPage() {
 					return;
 				}
 
-				setReceiveSessionId(nextViewer.receiveSessionId ?? '');
+				setReceiveSessionId(nextViewer.selectedEntity?.receiveSessionId ?? '');
 				setExpandedRows(new Set());
 				setMessageSort(null);
 				setViewerState(
@@ -671,7 +673,7 @@ export function ViewerPage() {
 		const bulkRunScope = isBulk
 			? selectedSequenceNumbers !== null
 				? selectedSequenceNumbers.length
-				: deadLetterViewer?.totalMessageCount ?? null
+				: deadLetterViewer?.selectedEntity?.totalMessageCount ?? null
 			: null;
 		let selectedSequenceOffset = 0;
 
@@ -879,7 +881,7 @@ export function ViewerPage() {
 
 	const handleRepublishStrategyPick = (strategy: RepublishMessageIdStrategy) => {
 		const sequenceNumbers = republishTargetScope === 'loaded'
-			? (deadLetterViewer?.messages ?? []).map((message) => message.properties.sequenceNumber)
+			? (deadLetterViewer?.selectedEntity?.messages ?? []).map((message) => message.properties.sequenceNumber)
 			: null;
 		if (sequenceNumbers !== null && sequenceNumbers.length === 0) {
 			return;
@@ -1125,11 +1127,12 @@ export function ViewerPage() {
 	// message id) and decrements the displayed total by the single processed message.
 	const removeMessageFromList = (sequenceNumber: string) => {
 		setDeadLetterViewer((current) => {
-			if (!current) {
+			const selectedEntity = current?.selectedEntity;
+			if (!current || !selectedEntity) {
 				return current;
 			}
 
-			const index = current.messages.findIndex(
+			const index = selectedEntity.messages.findIndex(
 				(message) => message.properties.sequenceNumber === sequenceNumber,
 			);
 			if (index === -1) {
@@ -1138,12 +1141,15 @@ export function ViewerPage() {
 
 			return {
 				...current,
-				messages: [
-					...current.messages.slice(0, index),
-					...current.messages.slice(index + 1),
-				],
-				totalMessageCount:
-					current.totalMessageCount !== null ? current.totalMessageCount - 1 : null,
+				selectedEntity: {
+					...selectedEntity,
+					messages: [
+						...selectedEntity.messages.slice(0, index),
+						...selectedEntity.messages.slice(index + 1),
+					],
+					totalMessageCount:
+						selectedEntity.totalMessageCount !== null ? selectedEntity.totalMessageCount - 1 : null,
+				},
 			};
 		});
 	};
@@ -1214,7 +1220,7 @@ export function ViewerPage() {
 
 	const handleDropScopePick = (target: 'all' | 'loaded') => {
 		const sequenceNumbers = target === 'loaded'
-			? (deadLetterViewer?.messages ?? []).map((message) => message.properties.sequenceNumber)
+			? (deadLetterViewer?.selectedEntity?.messages ?? []).map((message) => message.properties.sequenceNumber)
 			: null;
 		if (sequenceNumbers !== null && sequenceNumbers.length === 0) {
 			return;
@@ -1458,7 +1464,7 @@ export function ViewerPage() {
 		<AppLayout
 			applicationVersion={sessionState.applicationVersion}
 			footerStatus={
-				currentViewer?.requiresSession
+				selectedEntity?.requiresSession
 					? 'Session-aware receive enabled'
 					: 'Standard receive mode'
 			}
@@ -1474,7 +1480,7 @@ export function ViewerPage() {
 				tone: 'connected',
 				value: currentViewer?.serviceBusHostName ?? '',
 			}}
-			title={currentViewer?.entityName ?? 'Viewer'}
+			title={selectedEntity?.entityName ?? 'Viewer'}
 		>
 			<div className="flex flex-1 flex-col bg-slate-100 text-slate-800 dark:bg-slate-950 dark:text-slate-100">
 				<div className="flex flex-1 flex-col overflow-hidden lg:flex-row">
@@ -1482,10 +1488,10 @@ export function ViewerPage() {
 						activeSelectionKey={selectionKey}
 						availableEntities={currentViewer?.availableEntities ?? []}
 						displayPropertyLinks={Boolean(currentViewer?.isManagementApiAvailable)}
-						entityName={currentViewer?.entityName ?? null}
+						entityName={selectedEntity?.entityName ?? null}
 						onSelectEntity={handleSelectEntity}
 						selectionDisabled={isEntitySelectionLocked}
-						topicName={currentViewer?.topicName ?? null}
+						topicName={selectedEntity?.topicName ?? null}
 					/>
 
 					<main className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -1496,7 +1502,7 @@ export function ViewerPage() {
 
 									<div className="min-w-0">
 										<h1 className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-											{currentViewer?.entityName ?? 'No entity selected'}
+											{selectedEntity?.entityName ?? 'No entity selected'}
 										</h1>
 										<p className="text-sm text-slate-500 dark:text-slate-400">
 											{entityMeta.typeLabel} - {entityMeta.subtitle}
@@ -1510,13 +1516,13 @@ export function ViewerPage() {
 							<Alert className="mb-6" messages={errorMessages} tone="error" />
 
 							<SendMessageForm
-								canSend={Boolean(currentViewer?.entityName)}
-								entityName={currentViewer?.entityName ?? null}
+								canSend={Boolean(selectedEntity?.entityName)}
+								entityName={selectedEntity?.entityName ?? null}
 								isSubmitting={isActionPending('send')}
-								requiresSession={Boolean(currentViewer?.requiresSession)}
+								requiresSession={Boolean(selectedEntity?.requiresSession)}
 								sendResultMessage={currentViewer?.sendResultMessage ?? null}
 								sendErrorMessages={sendErrorMessages}
-								topicName={currentViewer?.topicName ?? null}
+								topicName={selectedEntity?.topicName ?? null}
 								onSubmit={handleSend}
 								onValidationError={setSendErrorMessages}
 							/>
@@ -1528,18 +1534,18 @@ export function ViewerPage() {
 									</h2>
 									<div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
 										<CopyFullMessageButton
-											message={currentViewer?.displayedMessage ?? null}
-											disabled={!currentViewer?.displayedMessage}
+											message={displayedMessage ?? null}
+											disabled={!displayedMessage}
 										/>
-										<SaveMessageButton message={currentViewer?.displayedMessage} />
+										<SaveMessageButton message={displayedMessage} />
 										<button
 											type="button"
 											aria-label="Clear last received message"
 											title="Clear the displayed received message"
-											disabled={!currentViewer?.displayedMessage || isActionPending('clear-displayed-message')}
+											disabled={!displayedMessage || isActionPending('clear-displayed-message')}
 											className={cx(
 												'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[0.6875rem] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
-												!currentViewer?.displayedMessage
+												!displayedMessage
 													? 'cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-600'
 													: 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-slate-700 dark:hover:bg-slate-800',
 											)}
@@ -1556,7 +1562,7 @@ export function ViewerPage() {
 												className="w-44 border-0 bg-transparent px-3 py-1.5 text-xs text-slate-700 transition placeholder:text-slate-400 focus:ring-0 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:text-slate-100 dark:placeholder:text-slate-500 dark:disabled:bg-zinc-950"
 												placeholder="Session ID"
 												value={receiveSessionId}
-												disabled={!currentViewer?.requiresSession}
+												disabled={!selectedEntity?.requiresSession}
 												onChange={(event) => setReceiveSessionId(event.target.value)}
 											/>
 											<button
@@ -1607,7 +1613,7 @@ export function ViewerPage() {
 									)}
 								>
 									<div className="p-4 lg:p-6">
-									{currentViewer?.displayedMessage ? (
+									{displayedMessage ? (
 										<>
 											<div className="grid gap-4 border-b border-dashed border-slate-200 pb-4 dark:border-slate-800 lg:grid-cols-2 xl:grid-cols-5">
 												<div>
@@ -1615,7 +1621,7 @@ export function ViewerPage() {
 														Enqueued Time
 													</div>
 													<div className="mt-1 font-mono text-xs text-slate-700 dark:text-slate-200">
-														{formatDateTime(currentViewer.displayedMessage.properties.enqueuedTimeUtc)}
+														{formatDateTime(displayedMessage.properties.enqueuedTimeUtc)}
 													</div>
 												</div>
 												<div>
@@ -1623,7 +1629,7 @@ export function ViewerPage() {
 														Message ID
 													</div>
 													<div className="mt-1 font-mono text-xs text-slate-700 dark:text-slate-200">
-														{currentViewer.displayedMessage.properties.messageId}
+														{displayedMessage.properties.messageId}
 													</div>
 												</div>
 												<div>
@@ -1631,7 +1637,7 @@ export function ViewerPage() {
 														Partition Key
 													</div>
 													<div className="mt-1 font-mono text-xs text-slate-700 dark:text-slate-200">
-														{formatNullable(currentViewer.displayedMessage.properties.partitionKey)}
+														{formatNullable(displayedMessage.properties.partitionKey)}
 													</div>
 												</div>
 												<div>
@@ -1639,7 +1645,7 @@ export function ViewerPage() {
 														Session ID
 													</div>
 													<div className="mt-1 font-mono text-xs text-slate-700 dark:text-slate-200">
-														{formatNullable(currentViewer.displayedMessage.properties.sessionId)}
+														{formatNullable(displayedMessage.properties.sessionId)}
 													</div>
 												</div>
 												<div>
@@ -1647,7 +1653,7 @@ export function ViewerPage() {
 														Delivery Count
 													</div>
 													<div className="mt-1 font-mono text-xs text-slate-700 dark:text-slate-200">
-														{currentViewer.displayedMessage.properties.deliveryCount}
+														{displayedMessage.properties.deliveryCount}
 													</div>
 												</div>
 											</div>
@@ -1678,14 +1684,14 @@ export function ViewerPage() {
 
 												<div>
 													{renderApplicationPropertiesTable(
-														currentViewer.displayedMessage.applicationProperties,
+														displayedMessage.applicationProperties,
 														'rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-6 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-950/50 dark:text-slate-400',
 													)}
 												</div>
 											</div>
 
 											<JsonMessageBody
-												body={currentViewer.displayedMessage.body}
+												body={displayedMessage.body}
 												className="mt-6"
 											/>
 										</>

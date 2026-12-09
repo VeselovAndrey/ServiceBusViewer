@@ -45,17 +45,10 @@ internal static class SelectEntityRequestHandler
 
 		return new SelectEntityResponse(
 			response.ServiceBusHostName,
-			response.EntityName,
-			response.TopicName,
-			response.RequiresSession,
 			response.IsManagementApiAvailable,
 			response.AvailableEntities,
-			response.Messages,
-			response.HasMoreMessages,
-			response.DisplayedMessage,
 			response.SendResultMessage,
-			response.ReceiveSessionId,
-			response.TotalMessageCount,
-			response.UsesDevelopmentEmulator);
+			response.UsesDevelopmentEmulator,
+			response.SelectedEntity);
 	}
 }
