@@ -1,6 +1,6 @@
 # Service Bus Viewer Version History
 
-## 1.4.0 (2026-12-10)
+## 1.4.0 (2026-12-11)
 
 - **Added:** Bulk Drop and Republish can target either the entire dead-letter queue or only the messages currently loaded in the viewer. Loaded operations use the captured broker sequence numbers across bounded batches and retain progress and cancellation behavior.
 - **Changed:** Viewer-state API responses now group selected-entity data under a nullable `selectedEntity` object while keeping connection metadata, available entities, and send-result feedback at the top level.
