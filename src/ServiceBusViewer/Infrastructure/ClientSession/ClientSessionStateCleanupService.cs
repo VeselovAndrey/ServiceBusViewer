@@ -5,21 +5,15 @@ internal sealed class ClientSessionStateCleanupService(
 	ClientSessionStateRegistry registry,
 	ILogger<ClientSessionStateCleanupService> logger) : BackgroundService
 {
+	private readonly ClientSessionStateRegistry _registry = registry;
+	private readonly ILogger<ClientSessionStateCleanupService> _logger = logger;
+
+	/// <summary>Runs periodic session cleanup until the host stops the service.</summary>
 	protected override async Task ExecuteAsync(CancellationToken stoppingToken)
 	{
-		using PeriodicTimer timer = new(TimeSpan.FromMinutes(15));
+		using PeriodicTimer timer = new(TimeSpan.FromMinutes(1));
 
-		while (await timer.WaitForNextTickAsync(stoppingToken)) {
-			IReadOnlyList<ClientSessionState> expiredSessions = registry.RemoveExpiredSessions();
-
-			foreach (ClientSessionState expiredSession in expiredSessions) {
-				try {
-					await expiredSession.DisposeAsync();
-				}
-				catch (Exception ex) {
-					logger.LogWarning(ex, "Failed to dispose expired client session state.");
-				}
-			}
-		}
+		while (await timer.WaitForNextTickAsync(stoppingToken))
+			await _registry.DisposeExpiredSessionsAsync(_logger);
 	}
 }
