@@ -9,17 +9,32 @@ WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<ApiExceptionHandler>();
 builder.Services.ConfigureHttpJsonOptions(ApiJsonConfiguration.Configure);
-builder.Services.AddCors(options => options.AddPolicy("LocalDevelopment", policy => policy
-	.SetIsOriginAllowed(static origin => IsLocalDevelopmentOrigin(origin))
-	.AllowAnyHeader()
-	.AllowAnyMethod()
-	.AllowCredentials()));
+string[] localDevelopmentCorsOrigins = builder.Environment.IsDevelopment()
+	? builder.Configuration.GetSection("ServiceBusViewer:Cors:AllowedOrigins").Get<string[]>() ?? []
+	: [];
+builder.Services.AddCors(options => options.AddPolicy("LocalDevelopment", policy => {
+	if (localDevelopmentCorsOrigins.Length > 0)
+		policy.WithOrigins(localDevelopmentCorsOrigins);
+
+	policy.AllowAnyHeader()
+		.AllowAnyMethod()
+		.AllowCredentials();
+}));
 builder.Services.AddApplicationServices(builder.Configuration);
 
 WebApplication app = builder.Build();
 
+app.Use(static (context, next) => {
+	context.Response.OnStarting(static state => {
+		HttpResponse response = (HttpResponse)state;
+		response.Headers["X-Frame-Options"] = "DENY";
+		return Task.CompletedTask;
+	}, context.Response);
+	return next(context);
+});
 app.UseExceptionHandler();
-app.UseCors("LocalDevelopment");
+if (app.Environment.IsDevelopment())
+	app.UseCors("LocalDevelopment");
 app.UseClientSessionState();
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -32,7 +47,3 @@ app.MapFallback("/api/{**path}", static context => {
 app.MapFallbackToFile("index.html");
 
 await app.RunAsync();
-
-static bool IsLocalDevelopmentOrigin(string origin)
-	=> Uri.TryCreate(origin, UriKind.Absolute, out Uri? uri)
-	   && (uri.IsLoopback || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase));
