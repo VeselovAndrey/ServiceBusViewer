@@ -110,11 +110,13 @@ For a Podman container host, replace `host.docker.internal` above with `host.con
 
 The API keeps viewer state in a server-side bucket identified by the `sbv-session` cookie. Different browser profiles and private browsing sessions have isolated viewer state. 
 Tabs that share the same browser cookie jar also share the same Service Bus Viewer session.
+The server issues session cookies for viewer API requests and replaces the cookie after a successful connect. Sessions expire after one hour of inactivity. Each viewer process admits up to 16 new sessions per minute and keeps up to 128 sessions. When admission is limited, new sessions receive HTTP 429 with a `Retry-After` header. Existing sessions can continue to make requests.
 
 ## Version history
 
-## 1.4.1 (2026-12-12)
+## 1.4.2 (2026-12-12)
 
+- **Security:** The viewer issues its own browser-session tokens and rotates them after a successful connection. Only viewer API endpoints allocate sessions. The server limits new sessions and disposes idle connections.
 - **Security:** Credentialed CORS is limited to explicitly configured origins in Development and disabled in Production. The viewer also sends `X-Frame-Options: DENY` to prevent framing.
 - **Added:** Bulk Drop and Republish can target only the messages currently loaded in the dead-letter viewer, using their captured sequence numbers through bounded batches with progress and cancellation.
 - **Changed:** Viewer-state API responses now group selected-entity data under a nullable `selectedEntity` object while keeping connection metadata, available entities, and send-result feedback at the top level.

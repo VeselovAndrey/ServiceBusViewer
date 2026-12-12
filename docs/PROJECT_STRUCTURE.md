@@ -43,7 +43,7 @@ ServiceBusViewer/
 │  │  │     ├─ Dependencies/                 <-- Viewer-owned ports such as session state and Service Bus connection abstractions
 │  │  │     └─ Services/                     <-- Viewer business implementations and internal mapping helpers
 │  │  ├─ Infrastructure/                     <-- Backend infrastructure concerns outside the HTTP/business layers
-│  │  │  ├─ ClientSession/                   <-- Client-session isolation and state scoped to the session cookie
+│  │  │  ├─ ClientSession/                   <-- Server-issued API session cookies, rotation on connect, bounded admission, and idle cleanup
 │  │  │  │  └─ Dependencies/                 <-- Client-session-owned ports for initial session settings
 │  │  │  └─ ServiceBus/                      <-- Azure Service Bus and other technical implementations that satisfy business-defined dependencies
 │  │  └─ Dockerfile                          <-- Multi-stage build for the combined SPA and API container image

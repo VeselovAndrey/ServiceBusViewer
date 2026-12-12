@@ -5,8 +5,10 @@ using ServiceBusViewer.Api.Models;
 using ServiceBusViewer.Infrastructure.ClientSession;
 using ViewerConnectionSettings = ServiceBusViewer.Business.Viewer.Contracts.ConnectionSettings;
 
+/// <summary>Handles requests to establish a Service Bus connection for the browser session.</summary>
 internal static class ConnectRequestHandler
 {
+	/// <summary>Validates the connection request and returns the connected viewer state.</summary>
 	public static async Task<IResult> HandleAsync(
 		HttpContext context,
 		ConnectRequest request,
@@ -29,8 +31,8 @@ internal static class ConnectRequestHandler
 			request.QueueOrTopicName,
 			request.SubscriptionName);
 
-		ServiceBusViewer.Business.Viewer.Contracts.ViewerState result = await service.ConnectAsync(
-			context.GetClientSessionState(),
+		ServiceBusViewer.Business.Viewer.Contracts.ViewerState result = await context.ConnectClientSessionAsync(
+			service,
 			settings,
 			request.PeekMessageCount,
 			cancellationToken);

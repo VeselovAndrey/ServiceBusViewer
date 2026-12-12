@@ -9,11 +9,14 @@ using ServiceBusViewer.Business.Viewer.Contracts;
 using ServiceBusViewer.Business.Viewer.Dependencies;
 using ServiceBusViewer.Infrastructure.ClientSession;
 using ServiceBusViewer.Infrastructure.ClientSession.Dependencies;
+using ServiceBusViewer.UnitTests.TestSupport;
 using Xunit;
 
+/// <summary>Tests the browser-session response returned by the session state endpoint.</summary>
 public sealed class GetSessionStateRequestHandlerTests
 {
 	[Fact]
+	/// <summary>Verifies that enabled auto-refresh is reported in the session response.</summary>
 	public async Task GetSessionStateRequestHandler_HandleAsync_AutoRefreshConfigured_ReturnsEnabledFlag()
 	{
 		// Arrange
@@ -38,6 +41,7 @@ public sealed class GetSessionStateRequestHandlerTests
 	}
 
 	[Fact]
+	/// <summary>Verifies that disabled auto-refresh is reported in the session response.</summary>
 	public async Task GetSessionStateRequestHandler_HandleAsync_AutoRefreshDisabled_ReturnsDisabledFlag()
 	{
 		// Arrange
@@ -67,7 +71,7 @@ public sealed class GetSessionStateRequestHandlerTests
 		sessionSettings.ConnectionString.Returns("Endpoint=sb://localhost/;");
 		var registry = new ClientSessionStateRegistry(sessionSettings);
 		var middleware = new ClientSessionStateMiddleware(_ => Task.CompletedTask);
-		var context = new DefaultHttpContext();
+		DefaultHttpContext context = ViewerEndpointTestContext.CreateContext();
 		await middleware.InvokeAsync(context, registry);
 
 		return context;
