@@ -395,26 +395,122 @@ public sealed class ServiceBusConnectionTests
 	}
 
 	[Fact]
-	public async Task ServiceBusConnection_DropDeadLetterMessagesAsync_LegacyMessageIdRequest_CompletesOnlyFirstMatch()
+	public async Task ServiceBusConnection_DropDeadLetterMessagesAsync_LegacyMessageIdRequest_CompletesEveryMatchAcrossUnrelatedBatches()
 	{
 		// Arrange
 		const string queueName = "queue-a";
 		ServiceBusClient client = Substitute.For<ServiceBusClient>();
 		ServiceBusReceiver receiver = Substitute.For<ServiceBusReceiver>();
-		ServiceBusReceivedMessage first = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 1);
-		ServiceBusReceivedMessage second = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 2);
-		IReadOnlyList<ServiceBusReceivedMessage> batch = [first, second];
+		ServiceBusReceivedMessage unrelated = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "unrelated", sequenceNumber: 1);
+		ServiceBusReceivedMessage first = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 2);
+		ServiceBusReceivedMessage second = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 3);
 		client.CreateReceiver(queueName, Arg.Any<ServiceBusReceiverOptions>()).Returns(receiver);
-		receiver.ReceiveMessagesAsync(10, Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>()).Returns(batch);
+		receiver.ReceiveMessagesAsync(10, Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>()).Returns([unrelated], [first], [second], []);
 		await using var connection = CreateConnection(client, EntitiesData.CreateQueueProperties(queueName));
 
 		// Act
 		DeadLetterOperationResult result = await connection.DropDeadLetterMessagesAsync(new QueueEntityId(queueName), ["duplicate"], null, null, CancellationToken.None);
 
 		// Assert
-		Assert.Equal(new DeadLetterOperationResult(true, 1, 0, null), result);
+		Assert.Equal(new DeadLetterOperationResult(true, 2, 0, null), result);
 		await receiver.Received(1).CompleteMessageAsync(first, Arg.Any<CancellationToken>());
-		await receiver.DidNotReceive().CompleteMessageAsync(second, Arg.Any<CancellationToken>());
+		await receiver.Received(1).CompleteMessageAsync(second, Arg.Any<CancellationToken>());
+		await receiver.Received(1).AbandonMessageAsync(unrelated, propertiesToModify: null, Arg.Any<CancellationToken>());
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task ServiceBusConnection_DropDeadLetterMessagesAsync_SequenceSearchLimit_ReportsPartialResultsAndReleasesLocks(bool selectMultiple)
+	{
+		// Arrange
+		const string queueName = "queue-a";
+		ServiceBusClient client = Substitute.For<ServiceBusClient>();
+		ServiceBusReceiver receiver = Substitute.For<ServiceBusReceiver>();
+		client.CreateReceiver(queueName, Arg.Any<ServiceBusReceiverOptions>()).Returns(receiver);
+		int nextSequence = 1;
+		receiver.ReceiveMessagesAsync(10, Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>()).Returns(_ => {
+			IReadOnlyList<ServiceBusReceivedMessage> messages = [.. Enumerable.Range(nextSequence, 10)
+				.Select(sequence => ServiceBusModelFactory.ServiceBusReceivedMessage(sequenceNumber: sequence))];
+			nextSequence += 10;
+			return messages;
+		});
+		await using var connection = CreateConnection(client, EntitiesData.CreateQueueProperties(queueName));
+
+		// Act
+		DeadLetterOperationResult result = selectMultiple
+			? await connection.DropDeadLetterMessagesAsync(new QueueEntityId(queueName), [1, 1001], CancellationToken.None)
+			: await connection.DropDeadLetterMessagesAsync(new QueueEntityId(queueName), null, 1001, null, CancellationToken.None);
+
+		// Assert
+		Assert.False(result.Succeeded);
+		Assert.Equal(selectMultiple ? 1 : 0, result.AffectedCount);
+		Assert.Equal(0, result.FailedCount);
+		Assert.Contains("search stopped after inspecting 1000 messages", result.Detail);
+		Assert.Contains("1001", result.Detail);
+		await receiver.Received(100).ReceiveMessagesAsync(10, Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>());
+		await receiver.Received(selectMultiple ? 999 : 1000).AbandonMessageAsync(Arg.Any<ServiceBusReceivedMessage>(), propertiesToModify: null, Arg.Any<CancellationToken>());
+	}
+
+	[Fact]
+	public async Task ServiceBusConnection_DropDeadLetterMessagesAsync_SearchCancelled_ReleasesPreviouslyReceivedLocks()
+	{
+		// Arrange
+		const string queueName = "queue-a";
+		using var cancellation = new CancellationTokenSource();
+		ServiceBusClient client = Substitute.For<ServiceBusClient>();
+		ServiceBusReceiver receiver = Substitute.For<ServiceBusReceiver>();
+		ServiceBusReceivedMessage first = ServiceBusModelFactory.ServiceBusReceivedMessage(sequenceNumber: 1);
+		ServiceBusReceivedMessage second = ServiceBusModelFactory.ServiceBusReceivedMessage(sequenceNumber: 2);
+		client.CreateReceiver(queueName, Arg.Any<ServiceBusReceiverOptions>()).Returns(receiver);
+		receiver.ReceiveMessagesAsync(10, Arg.Any<TimeSpan?>(), cancellation.Token).Returns(
+			_ => Task.FromResult<IReadOnlyList<ServiceBusReceivedMessage>>([first]),
+			_ => Task.FromResult<IReadOnlyList<ServiceBusReceivedMessage>>([second]),
+			_ => {
+				cancellation.Cancel();
+				return Task.FromCanceled<IReadOnlyList<ServiceBusReceivedMessage>>(cancellation.Token);
+			});
+		await using var connection = CreateConnection(client, EntitiesData.CreateQueueProperties(queueName));
+
+		// Act
+		Task<DeadLetterOperationResult> operation = connection.DropDeadLetterMessagesAsync(new QueueEntityId(queueName), [99], cancellation.Token);
+
+		// Assert
+		await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation);
+		await receiver.Received(2).AbandonMessageAsync(Arg.Any<ServiceBusReceivedMessage>(), propertiesToModify: null, Arg.Is<CancellationToken>(token => !token.IsCancellationRequested));
+	}
+
+	[Fact]
+	public async Task ServiceBusConnection_RepublishDeadLetterMessagesAsync_SettlementFailsAfterSend_ReportsUncertaintyAndStops()
+	{
+		// Arrange
+		const string queueName = "queue-a";
+		ServiceBusClient client = Substitute.For<ServiceBusClient>();
+		ServiceBusReceiver receiver = Substitute.For<ServiceBusReceiver>();
+		ServiceBusSender sender = Substitute.For<ServiceBusSender>();
+		ServiceBusReceivedMessage first = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 1, body: BinaryData.FromString("first"));
+		ServiceBusReceivedMessage second = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 2, body: BinaryData.FromString("second"));
+		ServiceBusReceivedMessage third = ServiceBusModelFactory.ServiceBusReceivedMessage(messageId: "duplicate", sequenceNumber: 3, body: BinaryData.FromString("third"));
+		IReadOnlyList<ServiceBusReceivedMessage> batch = [first, second, third];
+		client.CreateReceiver(queueName, Arg.Any<ServiceBusReceiverOptions>()).Returns(receiver);
+		client.CreateSender(queueName).Returns(sender);
+		receiver.ReceiveMessagesAsync(10, Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>()).Returns(batch);
+		receiver.CompleteMessageAsync(second, Arg.Any<CancellationToken>()).ThrowsAsync(new InvalidOperationException("Lock lost."));
+		await using var connection = CreateConnection(client, EntitiesData.CreateQueueProperties(queueName));
+
+		// Act
+		DeadLetterOperationResult result = await connection.RepublishDeadLetterMessagesAsync(new QueueEntityId(queueName), null, null, RepublishMessageIdStrategy.Guid, null, null, CancellationToken.None);
+
+		// Assert
+		Assert.False(result.Succeeded);
+		Assert.Equal(1, result.AffectedCount);
+		Assert.Equal(1, result.FailedCount);
+		Assert.Contains("The copy was sent, but removal of the original could not be confirmed.", result.Detail);
+		Assert.Contains("sequence 2", result.Detail);
+		await sender.Received(2).SendMessageAsync(Arg.Any<ServiceBusMessage>(), Arg.Any<CancellationToken>());
+		await sender.Received(1).SendMessageAsync(Arg.Is<ServiceBusMessage>(message => message.Body.ToString() == "second"), Arg.Any<CancellationToken>());
+		await receiver.Received(1).AbandonMessageAsync(second, propertiesToModify: null, Arg.Any<CancellationToken>());
+		await receiver.Received(1).AbandonMessageAsync(third, propertiesToModify: null, Arg.Any<CancellationToken>());
 	}
 
 	[Fact]

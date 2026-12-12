@@ -678,10 +678,8 @@ export function ViewerPage() {
 		let selectedSequenceOffset = 0;
 
 		try {
-			// A bulk republish runs as a sequence of bounded requests; the loop stops when the run scope
-			// is exhausted, when a step processes zero messages, when a step fails (its messages remain
-			// in the dead-letter queue, so further retries cannot make progress and may resend ambiguous
-			// copies), or when the user cancels. Single-message republish stays one unbounded request.
+			// Bulk republish stops at the run limit, an empty step, a failed step, or cancellation.
+			// Stopping on failure prevents a later step from resending a copy with uncertain settlement.
 			while (true) {
 				const runScopeRemaining =
 					isBulk && bulkRunScope !== null
@@ -737,7 +735,7 @@ export function ViewerPage() {
 
 				setBulkProgress({
 					operation: 'republish',
-					processed: selectedSequenceNumbers !== null ? selectedSequenceOffset : totalAffected + totalFailed,
+					processed: totalAffected + totalFailed,
 					failed: totalFailed,
 					...(selectedSequenceNumbers !== null ? { totalTargets: selectedSequenceNumbers.length } : {}),
 				});
@@ -1016,7 +1014,7 @@ export function ViewerPage() {
 
 				setBulkProgress({
 					operation: 'drop',
-					processed: selectedSequenceNumbers !== null ? selectedSequenceOffset : totalAffected + totalFailed,
+					processed: totalAffected + totalFailed,
 					failed: totalFailed,
 					...(selectedSequenceNumbers !== null ? { totalTargets: selectedSequenceNumbers.length } : {}),
 				});
