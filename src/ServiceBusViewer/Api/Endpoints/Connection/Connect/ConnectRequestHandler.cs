@@ -31,8 +31,7 @@ internal static class ConnectRequestHandler
 			request.QueueOrTopicName,
 			request.SubscriptionName);
 
-		ServiceBusViewer.Business.Viewer.Contracts.ViewerState result = await ClientSessionStateMiddleware.ConnectClientSessionAsync(
-			context,
+		ServiceBusViewer.Business.Viewer.Contracts.ViewerState result = await context.ConnectClientSessionAsync(
 			service,
 			settings,
 			request.PeekMessageCount,

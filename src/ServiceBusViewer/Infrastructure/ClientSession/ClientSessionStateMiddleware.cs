@@ -134,4 +134,13 @@ internal static class ClientSessionStateMiddlewareExtensions
 	/// <summary>Returns the state acquired for the current API request.</summary>
 	public static IViewerSessionState GetClientSessionState(this HttpContext context)
 		=> ClientSessionStateMiddleware.GetClientSessionState(context);
+
+	/// <summary>Connects the current browser session and rotates its token after success.</summary>
+	public static Task<ViewerState> ConnectClientSessionAsync(
+		this HttpContext context,
+		IViewerConnectionService service,
+		ConnectionSettings settings,
+		int peekMessageCount,
+		CancellationToken cancellationToken)
+		=> ClientSessionStateMiddleware.ConnectClientSessionAsync(context, service, settings, peekMessageCount, cancellationToken);
 }

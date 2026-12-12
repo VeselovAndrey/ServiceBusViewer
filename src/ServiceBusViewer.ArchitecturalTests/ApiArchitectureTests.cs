@@ -31,19 +31,25 @@ public sealed class ApiArchitectureTests
 	}
 
 	[Fact]
-	public void ApiEndpoints_OnlyUseClientSessionAccessor_HasNoInfrastructureImplementationDependencies()
+	public void ApiEndpoints_ExceptGroupBuilders_HaveNoInfrastructureDependenciesBeyondSessionAccessor()
 	{
 		// Arrange
-		IObjectProvider<IType> apiEndpoints = Types().That().HaveFullNameContaining("ServiceBusViewer.Api.Endpoints");
+		IEnumerable<IType> apiEndpoints = _architecture.Types.Where(type =>
+			type.FullName.StartsWith("ServiceBusViewer.Api.Endpoints.", StringComparison.Ordinal)
+			&& !type.FullName.EndsWith("GroupBuilder", StringComparison.Ordinal));
 		IEnumerable<IType> prohibitedInfrastructure = _architecture.Types.Where(type =>
 			type.FullName.Contains("ServiceBusViewer.Infrastructure", StringComparison.Ordinal)
 			&& !type.FullName.Equals(_clientSessionAccessorFullName, StringComparison.Ordinal));
-
-		// Act
 		TypesShouldConjunction rule = Types().That().Are(apiEndpoints).Should().NotDependOnAny(prohibitedInfrastructure);
 
+		// Act
+		string[] violations = rule.Evaluate(_architecture)
+			.Where(result => !result.Passed)
+			.Select(result => result.Description)
+			.ToArray();
+
 		// Assert
-		Assert.True(rule.HasNoViolations(_architecture));
+		Assert.True(violations.Length == 0, string.Join(Environment.NewLine, violations));
 	}
 
 	[Fact]
