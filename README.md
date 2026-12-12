@@ -45,19 +45,24 @@ The viewer can be preconfigured with environment variables, but none of them is 
 
 Settings entered on the connection page apply to the current browser session. They do not change the container or host environment variables.
 
-| Environment variable | Purpose | Default |
-| --- | --- | --- |
-| `SERVICEBUSVIEWER_CONNECTION_STRING` | Primary connection used for messages and, for Azure, automatic management discovery. | Local emulator connection string |
-| `SERVICEBUSVIEWER_EMULATOR_MANAGEMENT_CONNECTION_STRING` | Optional emulator-only administration connection used to browse and refresh entities. | Not set |
-| `SERVICEBUSVIEWER_QUEUE_OR_TOPIC_NAME` | Queue to open directly, or parent topic when a subscription is also configured. | Empty |
-| `SERVICEBUSVIEWER_SUBSCRIPTION_NAME` | Optional subscription to open under the configured parent topic. | Not set |
-| `SERVICEBUSVIEWER_SHOW_EMULATOR_CONNECT_HINT` | Controls whether the connect screen shows the emulator connect hint and the insert button. | Shown (hidden only when set to `false`) |
+
+| Environment variable                                                                 | Purpose                                                                                                                                                                       | Default                                 |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| `SERVICEBUSVIEWER_CONNECTION_STRING`                                                 | Primary connection used for messages and, for Azure, automatic management discovery.                                                                                          | Local emulator connection string        |
+| `SERVICEBUSVIEWER_EMULATOR_MANAGEMENT_CONNECTION_STRING`                             | Optional emulator-only administration connection used to browse and refresh entities.                                                                                         | Not set                                 |
+| `SERVICEBUSVIEWER_QUEUE_OR_TOPIC_NAME`                                               | Queue to open directly, or parent topic when a subscription is also configured.                                                                                               | Empty                                   |
+| `SERVICEBUSVIEWER_SUBSCRIPTION_NAME`                                                 | Optional subscription to open under the configured parent topic.                                                                                                              | Not set                                 |
+| `SERVICEBUSVIEWER_SHOW_EMULATOR_CONNECT_HINT`                                        | Controls whether the connect screen shows the emulator connect hint and the insert button.                                                                                    | Shown (hidden only when set to `false`) |
+| `ServiceBusViewer:Cors:AllowedOrigins` / `ServiceBusViewer__Cors__AllowedOrigins__0` | Exact origins allowed to make credentialed cross-origin requests when the API runs in the Development environment. Configure additional origins with `__1`, `__2`, and so on. | No cross-origin origins allowed         |
+
+Credentialed CORS is enabled only when `ASPNETCORE_ENVIRONMENT=Development` and at least one origin is configured. For example, configure `ServiceBusViewer__Cors__AllowedOrigins__0=http://localhost:5173` for a local Vite server. Production does not enable CORS. The viewer sends `X-Frame-Options: DENY` to prevent framing.
 
 Automatic entity message-count refresh in the entity menu is configured through the `ServiceBusViewer:EntityCountAutoRefresh` configuration section instead, available from `appsettings.json` or environment variables:
 
-| Configuration key / Environment variable | Purpose | Default |
-| --- | --- | --- |
+| Configuration key / Environment variable                                                                | Purpose                                                                                                                 | Default |
+| ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------- |
 | `ServiceBusViewer:EntityCountAutoRefresh:Enabled` / `ServiceBusViewer__EntityCountAutoRefresh__Enabled` | Offers an auto mode on the entity-menu refresh control. The refresh interval is chosen per browser (presets or custom). | `false` |
+
 
 For example, the following command preconfigures namespace browsing for an emulator running on the Docker host:
 
@@ -84,6 +89,7 @@ When the viewer runs directly on the host, use:
 ```text
 Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
+
 ```text
 Endpoint=sb://localhost:5300;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
@@ -93,6 +99,7 @@ When the viewer runs in a container and the emulator runs on the host, use:
 ```text
 Endpoint=sb://host.docker.internal;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
+
 ```text
 Endpoint=sb://host.docker.internal:5300;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
@@ -106,8 +113,9 @@ Tabs that share the same browser cookie jar also share the same Service Bus View
 
 ## Version history
 
-## 1.4.0 (2026-12-11)
+## 1.4.1 (2026-12-12)
 
+- **Security:** Credentialed CORS is limited to explicitly configured origins in Development and disabled in Production. The viewer also sends `X-Frame-Options: DENY` to prevent framing.
 - **Added:** Bulk Drop and Republish can target only the messages currently loaded in the dead-letter viewer, using their captured sequence numbers through bounded batches with progress and cancellation.
 - **Changed:** Viewer-state API responses now group selected-entity data under a nullable `selectedEntity` object while keeping connection metadata, available entities, and send-result feedback at the top level.
 
