@@ -1,7 +1,6 @@
 namespace ServiceBusViewer.Infrastructure.ServiceBus;
 
 using System.Globalization;
-using System.Text;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusViewer.Business.Viewer.Contracts;
@@ -11,6 +10,9 @@ using ServiceBusViewer.Business.Viewer.Dependencies;
 /// <summary>Manages a single browser-session-scoped Service Bus connection and entity cache.</summary>
 internal sealed class ServiceBusConnection : IServiceBusConnection
 {
+	private const int _deadLetterBatchSize = 10;
+	private const int _deadLetterScanLimit = 1000;
+
 	private static readonly TimeSpan _emptyReceiveWaitTime = TimeSpan.FromSeconds(1);
 
 	// ReceiveMessagesAsync requires a positive wait. Use the same bounded wait as ordinary receives so the initial dead-letter receive has enough time to return messages.
@@ -288,70 +290,21 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 			throw new ArgumentOutOfRangeException(nameof(maxMessages), maxMessages, "The message bound must be a positive integer when set.");
 
 		EntityProperties entity = GetEntityProperties(entityId);
-		bool isBulk = sequenceNumber is null && messageIds is null;
-		HashSet<string> requestedMessageIds = [];
-
-		if (messageIds is not null)
-			requestedMessageIds = [.. messageIds.Distinct(StringComparer.Ordinal)];
-		HashSet<string> seenMessageIds = [];
-		List<ServiceBusReceivedMessage> messagesToAbandon = [];
-		List<string> failureDetails = [];
-		int affectedCount = 0;
-		int failedCount = 0;
-
 		await using ServiceBusReceiver receiver = GetDeadLetterReceiver(entity);
 		await using ServiceBusSender sender = GetSender(entity);
 
-		while (true) {
-			IReadOnlyList<ServiceBusReceivedMessage> batch = await receiver.ReceiveMessagesAsync(10, maxWaitTime: _deadLetterReceiveWaitTime, cancellationToken: cancellationToken);
-			int unseenRequestedCount = 0;
-
-			foreach (ServiceBusReceivedMessage message in batch) {
-				// Sequence-number selection must not be suppressed by an earlier row with the same (or null) message id.
-				bool isUnseen = sequenceNumber is not null || seenMessageIds.Add(message.MessageId);
-
-				// A supplied sequence number identifies exactly one broker message regardless of its message id; otherwise the message-id selection applies.
-				bool isRequested = sequenceNumber is not null
-					? message.SequenceNumber == sequenceNumber.Value
-					: isBulk || requestedMessageIds.Contains(message.MessageId);
-
-				if (isRequested && isUnseen && !IsBulkBoundReached(isBulk, maxMessages, affectedCount, failedCount)) {
-					unseenRequestedCount++;
-					(bool succeeded, string? failureDetail) = await RepublishMessageAsync(receiver, sender, message, strategy, manualMessageId, cancellationToken);
-
-					if (succeeded) {
-						affectedCount++;
-					}
-					else {
-						failedCount++;
-
-						if (failureDetail is not null)
-							failureDetails.Add(failureDetail);
-					}
-				}
-				else {
-					// Keep nonmatches locked during a sequence-number search so later receives cannot return them again; release them when the search ends.
-					if (sequenceNumber is not null)
-						messagesToAbandon.Add(message);
-					else
-						await receiver.AbandonMessageAsync(message, propertiesToModify: null, cancellationToken);
-				}
-			}
-
-			bool noLegacyWorkRemaining = sequenceNumber is null && unseenRequestedCount == 0;
-			bool sequenceTargetProcessed = sequenceNumber is not null && unseenRequestedCount > 0;
-
-			if (batch.Count == 0 || noLegacyWorkRemaining || sequenceTargetProcessed || IsBulkBoundReached(isBulk, maxMessages, affectedCount, failedCount))
-				break;
-		}
-
-		foreach (ServiceBusReceivedMessage message in messagesToAbandon)
-			await receiver.AbandonMessageAsync(message, propertiesToModify: null, cancellationToken);
-
-		DeadLetterOperationResult result = BuildDeadLetterOperationResult(isBulk, sequenceNumber, "republished", requestedMessageIds, affectedCount, failedCount, failureDetails);
-
-		return result;
+		return await ProcessDeadLetterMessagesAsync(
+			receiver,
+			sequenceNumber is long sequence
+				? [sequence]
+				: null,
+			messageIds,
+			maxMessages,
+			"republished",
+			(message, token) => RepublishMessageAsync(receiver, sender, message, strategy, manualMessageId, token),
+			cancellationToken);
 	}
+
 
 	public async Task<DeadLetterOperationResult> DropDeadLetterMessagesAsync(
 		EntityId entityId,
@@ -366,69 +319,20 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 			throw new ArgumentOutOfRangeException(nameof(maxMessages), maxMessages, "The message bound must be a positive integer when set.");
 
 		EntityProperties entity = GetEntityProperties(entityId);
-		bool isBulk = sequenceNumber is null && messageIds is null;
-		HashSet<string> requestedMessageIds = [];
-
-		if (messageIds is not null)
-			requestedMessageIds = [.. messageIds.Distinct(StringComparer.Ordinal)];
-		HashSet<string> seenMessageIds = [];
-		List<ServiceBusReceivedMessage> messagesToAbandon = [];
-		List<string> failureDetails = [];
-		int affectedCount = 0;
-		int failedCount = 0;
-
 		await using ServiceBusReceiver receiver = GetDeadLetterReceiver(entity);
 
-		while (true) {
-			IReadOnlyList<ServiceBusReceivedMessage> batch = await receiver.ReceiveMessagesAsync(10, maxWaitTime: _deadLetterReceiveWaitTime, cancellationToken: cancellationToken);
-			int unseenRequestedCount = 0;
-
-			foreach (ServiceBusReceivedMessage message in batch) {
-				// Sequence-number selection must not be suppressed by an earlier row with the same (or null) message id.
-				bool isUnseen = sequenceNumber is not null || seenMessageIds.Add(message.MessageId);
-
-				// A supplied sequence number identifies exactly one broker message regardless of its message id; otherwise the message-id selection applies.
-				bool isRequested = sequenceNumber is not null
-					? message.SequenceNumber == sequenceNumber.Value
-					: isBulk || requestedMessageIds.Contains(message.MessageId);
-
-				if (isRequested && isUnseen && !IsBulkBoundReached(isBulk, maxMessages, affectedCount, failedCount)) {
-					unseenRequestedCount++;
-					(bool succeeded, string? failureDetail) = await DropDeadLetterMessageAsync(receiver, message, cancellationToken);
-
-					if (succeeded) {
-						affectedCount++;
-					}
-					else {
-						failedCount++;
-
-						if (failureDetail is not null)
-							failureDetails.Add(failureDetail);
-					}
-				}
-				else {
-					// Keep nonmatches locked during a sequence-number search so later receives cannot return them again; release them when the search ends.
-					if (sequenceNumber is not null)
-						messagesToAbandon.Add(message);
-					else
-						await receiver.AbandonMessageAsync(message, propertiesToModify: null, cancellationToken);
-				}
-			}
-
-			bool noLegacyWorkRemaining = sequenceNumber is null && unseenRequestedCount == 0;
-			bool sequenceTargetProcessed = sequenceNumber is not null && unseenRequestedCount > 0;
-
-			if (batch.Count == 0 || noLegacyWorkRemaining || sequenceTargetProcessed || IsBulkBoundReached(isBulk, maxMessages, affectedCount, failedCount))
-				break;
-		}
-
-		foreach (ServiceBusReceivedMessage message in messagesToAbandon)
-			await receiver.AbandonMessageAsync(message, propertiesToModify: null, cancellationToken);
-
-		DeadLetterOperationResult result = BuildDeadLetterOperationResult(isBulk, sequenceNumber, "dropped", requestedMessageIds, affectedCount, failedCount, failureDetails);
-
-		return result;
+		return await ProcessDeadLetterMessagesAsync(
+			receiver,
+			sequenceNumber is { } sequence
+				? [sequence]
+				: null,
+			messageIds,
+			maxMessages,
+			"dropped",
+			(message, token) => DropDeadLetterMessageAsync(receiver, message, token),
+			cancellationToken);
 	}
+
 
 	public async Task<DeadLetterOperationResult> RepublishDeadLetterMessagesAsync(
 		EntityId entityId,
@@ -448,9 +352,11 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 		await using ServiceBusReceiver receiver = GetDeadLetterReceiver(entity);
 		await using ServiceBusSender sender = GetSender(entity);
 
-		return await ProcessSelectedDeadLetterSequencesAsync(
+		return await ProcessDeadLetterMessagesAsync(
 			receiver,
 			sequenceNumbers,
+			null,
+			null,
 			"republished",
 			(message, token) => RepublishMessageAsync(receiver, sender, message, strategy, null, token),
 			cancellationToken);
@@ -469,9 +375,11 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 		EntityProperties entity = GetEntityProperties(entityId);
 		await using ServiceBusReceiver receiver = GetDeadLetterReceiver(entity);
 
-		return await ProcessSelectedDeadLetterSequencesAsync(
+		return await ProcessDeadLetterMessagesAsync(
 			receiver,
 			sequenceNumbers,
+			null,
+			null,
 			"dropped",
 			(message, token) => DropDeadLetterMessageAsync(receiver, message, token),
 			cancellationToken);
@@ -612,7 +520,7 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 			TopicEntityProperties => throw new InvalidOperationException("Topics do not support dead-letter peeks. Please select a queue or a subscription.")
 		};
 
-	private static async Task<(bool Succeeded, string? FailureDetail)> RepublishMessageAsync(
+	private static async Task<(string? Failure, bool SettlementUncertain)> RepublishMessageAsync(
 		ServiceBusReceiver receiver,
 		ServiceBusSender sender,
 		ServiceBusReceivedMessage source,
@@ -620,163 +528,174 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 		string? manualMessageId,
 		CancellationToken cancellationToken)
 	{
-		string messageIdLabel = source.MessageId ?? "(no message id)";
-
 		try {
-			// The copy is built inside the per-message guard so a construction failure fails only this message and keeps bulk operations going.
 			ServiceBusMessage copy = BuildRepublishedMessage(source, strategy, manualMessageId);
 			await sender.SendMessageAsync(copy, cancellationToken);
-			await receiver.CompleteMessageAsync(source, cancellationToken);
 		}
-		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
-			throw;
+		catch (Exception exception) when (!cancellationToken.IsCancellationRequested) {
+			return (DescribeDeadLetterFailure(source, exception), false);
+		}
+
+		try {
+			await receiver.CompleteMessageAsync(source, cancellationToken);
+			return (null, false);
 		}
 		catch (Exception exception) {
-			// The copy was not delivered and completed: return the message to visible state in the dead-letter queue.
-			await receiver.AbandonMessageAsync(source, propertiesToModify: null, cancellationToken);
-			return (false, $"Message '{messageIdLabel}': {exception.Message}");
+			return ($"The copy was sent, but removal of the original could not be confirmed. {DescribeDeadLetterFailure(source, exception)}", true);
 		}
-
-		return (true, null);
 	}
 
-	private static async Task<(bool Succeeded, string? FailureDetail)> DropDeadLetterMessageAsync(
+	private static async Task<(string? Failure, bool SettlementUncertain)> DropDeadLetterMessageAsync(
 		ServiceBusReceiver receiver,
 		ServiceBusReceivedMessage message,
 		CancellationToken cancellationToken)
 	{
-		string messageIdLabel = message.MessageId ?? "(no message id)";
-
 		try {
-			// Completing a message on the dead-letter receiver permanently deletes it from the $DeadLetterQueue without re-delivering it.
 			await receiver.CompleteMessageAsync(message, cancellationToken);
+			return (null, false);
 		}
-		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
-			throw;
+		catch (Exception exception) when (!cancellationToken.IsCancellationRequested) {
+			return (DescribeDeadLetterFailure(message, exception), false);
 		}
-		catch (Exception exception) {
-			// The permanent delete failed: return the message to visible state in the dead-letter queue.
-			await receiver.AbandonMessageAsync(message, propertiesToModify: null, cancellationToken);
-			return (false, $"Message '{messageIdLabel}': {exception.Message}");
-		}
-
-		return (true, null);
 	}
 
-	// The bound applies to bulk operations only and counts every processed message, whether it succeeded or failed.
-	private static bool IsBulkBoundReached(bool isBulk, int? maxMessages, int affectedCount, int failedCount)
-		=> isBulk && maxMessages is not null && affectedCount + failedCount >= maxMessages.Value;
+	private static string DescribeDeadLetterFailure(ServiceBusReceivedMessage message, Exception exception)
+		=> $"Message '{message.MessageId ?? "(no message id)"}' (sequence {message.SequenceNumber}): {exception.Message}";
 
-	private static async Task<DeadLetterOperationResult> ProcessSelectedDeadLetterSequencesAsync(
+	private static async Task<DeadLetterOperationResult> ProcessDeadLetterMessagesAsync(
 		ServiceBusReceiver receiver,
-		IReadOnlyCollection<long> sequenceNumbers,
+		IReadOnlyCollection<long>? sequenceNumbers,
+		IReadOnlyCollection<string>? messageIds,
+		int? maxMessages,
 		string operationVerb,
-		Func<ServiceBusReceivedMessage, CancellationToken, Task<(bool Succeeded, string? FailureDetail)>> processMessageAsync,
+		Func<ServiceBusReceivedMessage, CancellationToken, Task<(string? Failure, bool SettlementUncertain)>> processMessageAsync,
 		CancellationToken cancellationToken)
 	{
-		HashSet<long> unresolvedSequenceNumbers = [.. sequenceNumbers];
-		List<ServiceBusReceivedMessage> messagesToAbandon = [];
-		List<string> failureDetails = [];
+		bool isBulk = sequenceNumbers is null && messageIds is null;
+		HashSet<long> unresolvedSequences = sequenceNumbers is null ? [] : [.. sequenceNumbers];
+		var missingIds = new HashSet<string>(messageIds ?? [], StringComparer.Ordinal);
+		var requestedIds = new HashSet<string>(missingIds, StringComparer.Ordinal);
+		Dictionary<long, ServiceBusReceivedMessage> retainedMessages = [];
+		IReadOnlyList<ServiceBusReceivedMessage> batch = [];
+		int batchIndex = 0;
+		int remainingScan = _deadLetterScanLimit;
+		int repeatedReceives = 0;
 		int affectedCount = 0;
 		int failedCount = 0;
+		string? firstFailure = null;
+		string? uncertainSettlement = null;
+		bool limitReached = false;
 
-		while (unresolvedSequenceNumbers.Count > 0) {
-			IReadOnlyList<ServiceBusReceivedMessage> batch = await receiver.ReceiveMessagesAsync(10, maxWaitTime: _deadLetterReceiveWaitTime, cancellationToken: cancellationToken);
-			if (batch.Count is 0)
+		try {
+			while (!limitReached && CanProcessMore() && (sequenceNumbers is not null || messageIds is null || requestedIds.Count > 0)) {
+				int remainingCapacity = isBulk ? _deadLetterScanLimit - retainedMessages.Count : remainingScan;
+				int receiveCount = Math.Min(_deadLetterBatchSize, remainingCapacity);
+				batch = await receiver.ReceiveMessagesAsync(receiveCount, maxWaitTime: _deadLetterReceiveWaitTime, cancellationToken: cancellationToken);
+				batchIndex = 0;
+				if (batch.Count is 0)
+					break;
+
+				if (!isBulk)
+					remainingScan -= batch.Count;
+
+				while (batchIndex < batch.Count && CanProcessMore()) {
+					ServiceBusReceivedMessage message = batch[batchIndex++];
+					bool alreadyRetained = retainedMessages.ContainsKey(message.SequenceNumber);
+					retainedMessages[message.SequenceNumber] = message;
+					cancellationToken.ThrowIfCancellationRequested();
+
+					if (alreadyRetained) {
+						repeatedReceives++;
+						continue;
+					}
+
+					bool requested = sequenceNumbers is not null
+						? unresolvedSequences.Remove(message.SequenceNumber)
+						: isBulk || requestedIds.Contains(message.MessageId);
+
+					if (!requested)
+						continue;
+
+					missingIds.Remove(message.MessageId);
+					(string? failure, bool settlementUncertain) = await processMessageAsync(message, cancellationToken);
+					if (failure is null) {
+						affectedCount++;
+						retainedMessages.Remove(message.SequenceNumber);
+					}
+					else {
+						failedCount++;
+						firstFailure ??= failure;
+						if (settlementUncertain)
+							uncertainSettlement = failure;
+					}
+				}
+
+				limitReached = isBulk
+					? retainedMessages.Count >= _deadLetterScanLimit || repeatedReceives >= _deadLetterScanLimit
+					: remainingScan <= 0 && (sequenceNumbers is null || unresolvedSequences.Count > 0);
+			}
+		}
+		finally {
+			for (; batchIndex < batch.Count; batchIndex++) {
+				ServiceBusReceivedMessage message = batch[batchIndex];
+				retainedMessages[message.SequenceNumber] = message;
+			}
+
+			await ReleaseDeadLetterLocksAsync(receiver, retainedMessages.Values);
+		}
+
+		List<string> details = [];
+		if (uncertainSettlement is not null)
+			details.Add($"Republish stopped. {uncertainSettlement}");
+		if (failedCount > 0)
+			details.Add($"{failedCount} message(s) could not be {operationVerb} completely.");
+
+		if (firstFailure != uncertainSettlement)
+			details.Add($"First failure: {firstFailure}");
+
+		if (limitReached)
+			details.Add(isBulk
+				? "Processing stopped at the limit for retained or repeatedly received locks."
+				: $"The search stopped after inspecting {_deadLetterScanLimit} messages.");
+
+		if (unresolvedSequences.Count > 0 || missingIds.Count > 0) {
+			string status = limitReached || uncertainSettlement is not null ? "not reached" : "not found";
+			if (unresolvedSequences.Count is 1 && sequenceNumbers?.Count is 1)
+				details.Add($"The message with sequence number {unresolvedSequences.Single()} was {status} in the dead-letter queue.");
+			else if (unresolvedSequences.Count > 0)
+				details.Add($"Message sequence number(s) were {status} in the dead-letter queue: {string.Join(", ", unresolvedSequences.Order())}.");
+			if (missingIds.Count > 0)
+				details.Add($"Message id(s) were {status} in the dead-letter queue: {string.Join(", ", missingIds)}.");
+		}
+
+		return new DeadLetterOperationResult(details.Count is 0, affectedCount, failedCount, details.Count is 0 ? null : string.Join(" ", details));
+
+		bool CanProcessMore()
+			=> uncertainSettlement is null
+				&& (sequenceNumbers is null || unresolvedSequences.Count > 0)
+				&& (!isBulk || (retainedMessages.Count < _deadLetterScanLimit && affectedCount + failedCount < (maxMessages ?? int.MaxValue)));
+	}
+
+	private static async Task ReleaseDeadLetterLocksAsync(ServiceBusReceiver receiver, IEnumerable<ServiceBusReceivedMessage> messages)
+	{
+		// Use a separate budget so request cancellation does not prevent lock cleanup.
+		using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+		foreach (ServiceBusReceivedMessage[] batch in messages.Chunk(_deadLetterBatchSize)) {
+			if (cleanup.IsCancellationRequested)
 				break;
 
-			foreach (ServiceBusReceivedMessage message in batch) {
-				if (!unresolvedSequenceNumbers.Remove(message.SequenceNumber)) {
-					messagesToAbandon.Add(message);
-					continue;
-				}
+			await Task.WhenAll(batch.Select(ReleaseAsync));
+		}
 
-				(bool succeeded, string? failureDetail) = await processMessageAsync(message, cancellationToken);
-				if (succeeded) {
-					affectedCount++;
-				}
-				else {
-					failedCount++;
-
-					if (failureDetail is not null)
-						failureDetails.Add(failureDetail);
-				}
+		async Task ReleaseAsync(ServiceBusReceivedMessage message)
+		{
+			try {
+				await receiver.AbandonMessageAsync(message, propertiesToModify: null, cleanup.Token);
+			}
+			catch (Exception) {
+				// Settlement may already have succeeded, or the broker will release the lock on expiry.
 			}
 		}
-
-		foreach (ServiceBusReceivedMessage message in messagesToAbandon)
-			await receiver.AbandonMessageAsync(message, propertiesToModify: null, cancellationToken);
-
-		return BuildSelectedSequenceOperationResult(unresolvedSequenceNumbers, operationVerb, affectedCount, failedCount, failureDetails);
-	}
-
-	private static DeadLetterOperationResult BuildSelectedSequenceOperationResult(
-		HashSet<long> missingSequenceNumbers,
-		string operationVerb,
-		int affectedCount,
-		int failedCount,
-		List<string> failureDetails)
-	{
-		if (failedCount is 0 && missingSequenceNumbers.Count is 0)
-			return new DeadLetterOperationResult(true, affectedCount, failedCount, null);
-
-		StringBuilder detail = new();
-		if (failedCount > 0) {
-			detail.Append(CultureInfo.InvariantCulture, $"{failedCount} of the requested message(s) could not be {operationVerb} and remain in the dead-letter queue.");
-
-			if (failureDetails.Count > 0)
-				detail.Append(CultureInfo.InvariantCulture, $" First failure: {failureDetails[0]}");
-		}
-
-		if (missingSequenceNumbers.Count > 0) {
-			if (detail.Length > 0)
-				detail.Append(' ');
-
-			detail.Append(CultureInfo.InvariantCulture, $"Message sequence number(s) were not found in the dead-letter queue: {string.Join(", ", missingSequenceNumbers.OrderBy(sequenceNumber => sequenceNumber))}.");
-		}
-
-		return new DeadLetterOperationResult(false, affectedCount, failedCount, detail.ToString());
-	}
-
-	private static DeadLetterOperationResult BuildDeadLetterOperationResult(
-		bool isBulk,
-		long? sequenceNumber,
-		string operationVerb,
-		HashSet<string> requestedMessageIds,
-		int affectedCount,
-		int failedCount,
-		List<string> failureDetails)
-	{
-		int requiredCount = isBulk ? 0 : sequenceNumber is not null ? 1 : requestedMessageIds.Count;
-
-		if (failedCount is 0 && (isBulk || affectedCount == requiredCount))
-			return new DeadLetterOperationResult(true, affectedCount, failedCount, null);
-
-		StringBuilder detail = new();
-
-		if (failedCount > 0) {
-			detail.Append(CultureInfo.InvariantCulture, $"{failedCount} of the requested message(s) could not be {operationVerb} and remain in the dead-letter queue.");
-
-			if (failureDetails.Count > 0)
-				detail.Append(CultureInfo.InvariantCulture, $" First failure: {failureDetails[0]}");
-		}
-
-		if (!isBulk && affectedCount < requiredCount) {
-			// A sequence-number request that already failed was found and processed unsuccessfully, so only an unprocessed request counts as not found.
-			bool sequenceMissing = sequenceNumber is not null && failedCount is 0;
-
-			if (sequenceMissing || (sequenceNumber is null && affectedCount < requestedMessageIds.Count)) {
-				if (detail.Length > 0)
-					detail.Append(' ');
-
-				if (sequenceNumber is not null)
-					detail.Append(CultureInfo.InvariantCulture, $"The message with sequence number {sequenceNumber.Value} was not found in the dead-letter queue.");
-				else
-					detail.Append(CultureInfo.InvariantCulture, $"Message id(s) were not found in the dead-letter queue: {string.Join(", ", requestedMessageIds)}.");
-			}
-		}
-
-		return new DeadLetterOperationResult(false, affectedCount, failedCount, detail.Length > 0 ? detail.ToString() : null);
 	}
 
 	private static ServiceBusMessage BuildRepublishedMessage(

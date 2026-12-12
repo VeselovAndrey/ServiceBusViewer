@@ -55,9 +55,11 @@ Settings entered on the connection page apply to the current browser session. Th
 | `SERVICEBUSVIEWER_SHOW_EMULATOR_CONNECT_HINT`                                        | Controls whether the connect screen shows the emulator connect hint and the insert button.                                                                                    | Shown (hidden only when set to `false`) |
 | `ServiceBusViewer:Cors:AllowedOrigins` / `ServiceBusViewer__Cors__AllowedOrigins__0` | Exact origins allowed to make credentialed cross-origin requests when the API runs in the Development environment. Configure additional origins with `__1`, `__2`, and so on. | No cross-origin origins allowed         |
 
+
 Credentialed CORS is enabled only when `ASPNETCORE_ENVIRONMENT=Development` and at least one origin is configured. For example, configure `ServiceBusViewer__Cors__AllowedOrigins__0=http://localhost:5173` for a local Vite server. Production does not enable CORS. The viewer sends `X-Frame-Options: DENY` to prevent framing.
 
 Automatic entity message-count refresh in the entity menu is configured through the `ServiceBusViewer:EntityCountAutoRefresh` configuration section instead, available from `appsettings.json` or environment variables:
+
 
 | Configuration key / Environment variable                                                                | Purpose                                                                                                                 | Default |
 | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------- |
@@ -114,12 +116,14 @@ The server issues session cookies for viewer API requests and replaces the cooki
 
 ## Version history
 
-## 1.4.2 (2026-12-12)
+## 1.4.3 (2026-12-12)
 
+-  If republish sends a copy but cannot confirm removal of the original, it reports the uncertainty and stops without resending.
 - **Security:** The viewer issues its own browser-session tokens and rotates them after a successful connection. Only viewer API endpoints allocate sessions. The server limits new sessions and disposes idle connections.
 - **Security:** Credentialed CORS is limited to explicitly configured origins in Development and disabled in Production. The viewer also sends `X-Frame-Options: DENY` to prevent framing.
 - **Added:** Bulk Drop and Republish can target only the messages currently loaded in the dead-letter viewer, using their captured sequence numbers through bounded batches with progress and cancellation.
 - **Changed:** Viewer-state API responses now group selected-entity data under a nullable `selectedEntity` object while keeping connection metadata, available entities, and send-result feedback at the top level.
+- **Fixed:** Dead-letter searches now scan up to 1,000 messages and attempt to release unrelated locks when the operation ends or is cancelled. Bulk and legacy ID operations handle messages with duplicate IDs separately and report partial results.
 
 ## 1.3.0 (2026-11-29)
 
