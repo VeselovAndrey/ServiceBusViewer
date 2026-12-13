@@ -1,19 +1,35 @@
 import { app, BrowserWindow, dialog, screen, session } from 'electron';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createBackendProcess, backendOrigin } from './backend-process.mjs';
+import { createBackendProcess } from './backend-process.mjs';
 import { allowClipboard, isTrustedUrl, protectContents } from './shell-policy.mjs';
 import { clampWindowSize, createWindowSizeStore } from './window-size.mjs';
 
 const applicationIcon = fileURLToPath(new URL('../assets/app-logo.png', import.meta.url));
+const userData = app.getPath('userData');
+const singleInstance = useSingleInstance();
+const partition = singleInstance ? 'persist:servicebusviewer' : 'servicebusviewer';
 
 let window;
 let backend;
+let backendOrigin;
 let ready = false;
 let quitting = false;
 let mayQuit = false;
 let cleanup;
 let failed = false;
 let windowSizeStore;
+
+function useSingleInstance() {
+  try {
+    const directory = app.isPackaged ? path.dirname(process.execPath) : app.getAppPath();
+    const settings = JSON.parse(readFileSync(path.join(directory, 'desktop-settings.json'), 'utf8'));
+    return settings?.instanceMode === 'single';
+  } catch {
+    return false;
+  }
+}
 
 function stopBackend() {
   // Share one shutdown promise so every quit path waits for the same child.
@@ -30,7 +46,7 @@ async function quit() {
   } catch {
     dialog.showErrorBox(
       'Service Bus Viewer could not stop',
-      'The owned backend did not finish stopping. Close this desktop instance and check port 5277 before retrying.',
+      'The owned backend did not finish stopping. Close this desktop instance before retrying.',
     );
   } finally {
     mayQuit = true;
@@ -53,7 +69,7 @@ async function fail(stage) {
   dialog.showErrorBox(
     'Service Bus Viewer could not continue',
     stage === 'backend'
-      ? 'The local backend could not start or stopped unexpectedly. Check that port 5277 is free, run npm run stage in the desktop project, and retry. Startup must complete within 30 seconds.'
+      ? `The local backend could not start or stopped unexpectedly. ${singleInstance ? 'Check that port 5277 is free. ' : ''}Run npm run stage in the desktop project and retry. Startup must complete within 30 seconds.`
       : 'The application window could not load or its renderer stopped. Close the desktop application, run npm run stage in the desktop project, and retry.',
   );
   await quit();
@@ -72,7 +88,7 @@ async function openWindow() {
     x: workArea.x + Math.floor((workArea.width - width) / 2),
     y: workArea.y + Math.floor((workArea.height - height) / 2),
     webPreferences: {
-      partition: 'persist:servicebusviewer',
+      partition,
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -91,7 +107,7 @@ async function openWindow() {
     windowSizeStore.remember(observedSize);
   });
   created.on('close', () => windowSizeStore.flush());
-  protectContents(created.webContents);
+  protectContents(created.webContents, backendOrigin);
   created.on('closed', () => {
     if (window === created) window = undefined;
   });
@@ -110,7 +126,7 @@ async function openWindow() {
   }
 }
 
-if (!app.requestSingleInstanceLock()) {
+if (singleInstance && !app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
@@ -138,12 +154,12 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.whenReady().then(async () => {
     if (quitting) return;
-    windowSizeStore = createWindowSizeStore(app.getPath('userData'));
+    windowSizeStore = createWindowSizeStore(userData, { shared: !singleInstance });
     if (process.platform === 'darwin') app.dock.setIcon(applicationIcon);
 
     // Electron checks clipboard access through both hooks; each requires our
     // current window, trusted origin, and top-level frame.
-    const persistentSession = session.fromPartition('persist:servicebusviewer');
+    const browserSession = session.fromPartition(partition);
     const permitted = (contents, permission, requestingUrl, details) => allowClipboard({
       owned: Boolean(window && !window.isDestroyed() && contents === window.webContents),
       currentUrl: contents && !contents.isDestroyed() ? contents.getURL() : '',
@@ -151,21 +167,22 @@ if (!app.requestSingleInstanceLock()) {
       requestingUrl,
       embeddingOrigin: details.embeddingOrigin,
       isMainFrame: details.isMainFrame,
-    });
-    persistentSession.setPermissionCheckHandler((contents, permission, origin, details) =>
-      isTrustedUrl(origin) && permitted(contents, permission, details.requestingUrl, details));
-    persistentSession.setPermissionRequestHandler((contents, permission, callback, details) =>
+    }, backendOrigin);
+    browserSession.setPermissionCheckHandler((contents, permission, origin, details) =>
+      Boolean(backendOrigin) && isTrustedUrl(origin, backendOrigin) && permitted(contents, permission, details.requestingUrl, details));
+    browserSession.setPermissionRequestHandler((contents, permission, callback, details) =>
       callback(permitted(contents, permission, details.requestingUrl, details)));
 
     backend = createBackendProcess({
       isPackaged: app.isPackaged,
       resourcesPath: process.resourcesPath,
+      dynamicPort: !singleInstance,
     });
     backend.onFailure(() => {
       void fail('backend');
     });
     try {
-      await backend.start();
+      backendOrigin = await backend.start();
       if (quitting || failed) return;
       ready = true;
       await openWindow();

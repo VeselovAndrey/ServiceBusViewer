@@ -17,6 +17,8 @@ ServiceBusViewer/
 │
 ├─ src/                                      <-- Application source
 │  ├─ ServiceBusViewer.slnx                  <-- Solution containing the backend, frontend, and AppHost projects
+│  ├─ ServiceBusViewer.Desktop/              <-- Electron shell, desktop packaging, and desktop tests
+│  │  └─ electron/                           <-- Startup settings, window lifecycle, and per-instance backend management
 │  ├─ SolidCode.Aspire.Hosting.ServiceBusViewer/  <-- Reusable Aspire hosting integration package for running the published ServiceBusViewer container
 │  │  └─ README.md                           <-- Package-focused setup and configuration guide for AppHost consumers
 │  │
