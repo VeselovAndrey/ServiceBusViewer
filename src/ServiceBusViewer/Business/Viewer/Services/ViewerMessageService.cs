@@ -2,6 +2,7 @@ namespace ServiceBusViewer.Business.Viewer.Services;
 
 using Microsoft.Extensions.Logging;
 using ServiceBusViewer.Business.Viewer.Contracts;
+using ServiceBusViewer.Business.Viewer.Contracts.Models;
 using ServiceBusViewer.Business.Viewer.Contracts.ServiceBus;
 using ServiceBusViewer.Business.Viewer.Dependencies;
 
@@ -234,7 +235,7 @@ internal sealed class ViewerMessageService(ILogger<ViewerMessageService> logger)
 		};
 
 	/// <inheritdoc/>
-	public async Task<ViewerState> ReceiveAsync(IViewerSessionState session, string? sessionId, CancellationToken cancellationToken)
+	public async Task<ViewerState> ReceiveAsync(IViewerSessionState session, string? sessionId, MessageReceiveMode receiveMode, CancellationToken cancellationToken)
 	{
 		await session.Gate.WaitAsync(cancellationToken);
 
@@ -248,7 +249,7 @@ internal sealed class ViewerMessageService(ILogger<ViewerMessageService> logger)
 			bool requiresSession = connection.GetEntityProperties(entityId).RequiresSession;
 
 			session.ReceiveSessionId = requiresSession ? sessionId : null;
-			session.DisplayedMessage = await connection.ReceiveMessageAsync(entityId, requiresSession ? sessionId : null, operationCancellationToken);
+			session.DisplayedMessage = await connection.ReceiveMessageAsync(entityId, requiresSession ? sessionId : null, receiveMode, operationCancellationToken);
 			session.SendResultMessage = null;
 
 			try {

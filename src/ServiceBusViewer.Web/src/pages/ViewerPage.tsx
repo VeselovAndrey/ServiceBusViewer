@@ -41,6 +41,7 @@ import { useAppState } from '../state/AppStateContext';
 import type {
 	DropDeadLettersResponseDto,
 	EntityIdDto,
+	MessageReceiveMode,
 	ReceivedMessageApplicationPropertyDto,
 	RepublishDeadLetterRequestDto,
 	RepublishDeadLetterResponseDto,
@@ -150,6 +151,12 @@ export function ViewerPage() {
 	const [sendErrorMessages, setSendErrorMessages] = useState<string[]>([]);
 	const [selectionKey, setSelectionKey] = useState<string | null>(null);
 	const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
+	const [receiveMode, setReceiveMode] = useStoredChoice<MessageReceiveMode>(
+		'receiveMode',
+		'receiveAndDelete',
+		['receiveAndDelete', 'peekLock'],
+		'sessionStorage',
+	);
 	const [receiveSessionId, setReceiveSessionId] = useState(selectedEntity?.receiveSessionId ?? '');
 	const [deadLetterMode, setDeadLetterMode] = useState(false);
 	const [deadLetterViewer, setDeadLetterViewer] = useState<ViewerState | null>(null);
@@ -567,6 +574,7 @@ export function ViewerPage() {
 			const connectionGeneration = getConnectionGeneration();
 			const nextViewer = await serviceBusApi.receive({
 				receiveSessionId: selectedEntity?.requiresSession ? receiveSessionId : null,
+				receiveMode,
 			});
 			if (!syncViewer(nextViewer, connectionGeneration)) {
 				return;
@@ -1554,15 +1562,30 @@ export function ViewerPage() {
 											</span>
 											Clear
 										</button>
-										<div className="inline-flex items-stretch overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+										<div className="inline-flex max-w-full items-stretch overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
 											<input
 												type="text"
-												className="w-44 border-0 bg-transparent px-3 py-1.5 text-xs text-slate-700 transition placeholder:text-slate-400 focus:ring-0 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:text-slate-100 dark:placeholder:text-slate-500 dark:disabled:bg-zinc-950"
+												className="w-44 min-w-0 border-0 bg-transparent px-3 py-1.5 text-xs text-slate-700 transition placeholder:text-slate-400 focus:ring-0 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:text-slate-100 dark:placeholder:text-slate-500 dark:disabled:bg-zinc-950"
 												placeholder="Session ID"
 												value={receiveSessionId}
 												disabled={!selectedEntity?.requiresSession}
 												onChange={(event) => setReceiveSessionId(event.target.value)}
 											/>
+											<div className="relative inline-flex shrink-0 border-l border-slate-200 dark:border-zinc-800">
+												<select
+													aria-label="Receive mode"
+													className="appearance-none whitespace-nowrap border-0 bg-white pl-2 pr-8 text-xs text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-500 disabled:cursor-not-allowed dark:bg-zinc-900 dark:text-slate-100"
+													value={receiveMode}
+													disabled={isActionPending('receive')}
+													onChange={(event) => setReceiveMode(event.target.value === 'peekLock' ? 'peekLock' : 'receiveAndDelete')}
+												>
+													<option value="receiveAndDelete">Receive and delete</option>
+													<option value="peekLock">Peek lock</option>
+												</select>
+												<span className="material-icons-round pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-base text-slate-500 dark:text-slate-400" aria-hidden="true">
+													keyboard_arrow_down
+												</span>
+											</div>
 											<button
 												type="button"
 												className="inline-flex items-center gap-1.5 border-l border-slate-200 px-3 py-1.5 text-xs transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:border-zinc-800 dark:hover:bg-zinc-800 disabled:cursor-not-allowed"

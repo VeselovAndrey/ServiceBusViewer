@@ -1,5 +1,6 @@
 namespace ServiceBusViewer.Business.Viewer.Contracts;
 
+using ServiceBusViewer.Business.Viewer.Contracts.Models;
 using ServiceBusViewer.Business.Viewer.Contracts.ServiceBus;
 using ServiceBusViewer.Business.Viewer.Dependencies;
 
@@ -70,7 +71,7 @@ public interface IViewerMessageService
 	/// <param name="sessionId">Optional Service Bus session identifier used when the selected entity is session-enabled.</param>
 	/// <param name="cancellationToken">Optional <seealso cref="CancellationToken"/> to propagate notifications that the operation should be cancelled.</param>
 	/// <returns>TThe viewer state after attempting to receive a message.</returns>
-	Task<ViewerState> ReceiveAsync(IViewerSessionState session, string? sessionId, CancellationToken cancellationToken);
+	Task<ViewerState> ReceiveAsync(IViewerSessionState session, string? sessionId, MessageReceiveMode receiveMode, CancellationToken cancellationToken);
 
 	/// <summary>Removes the last received message from the session so a restored client session does not redisplay it.</summary>
 	/// <param name="session">The viewer session state to update.</param>
