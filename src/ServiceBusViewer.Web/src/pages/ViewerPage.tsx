@@ -8,7 +8,7 @@ import { SaveMessageButton } from '../components/common/SaveMessageButton';
 import { EntitySidebar } from '../components/entities/EntitySidebar';
 import { AppLayout } from '../components/layout/AppLayout';
 import { DropConfirmPrompt, DropSingleConfirmPrompt } from '../components/viewer/DropPrompts';
-import { RepublishConfirmPrompt, RepublishManualIdPrompt } from '../components/viewer/RepublishPrompts';
+import { PromptDialogShell, RepublishConfirmPrompt, RepublishManualIdPrompt } from '../components/viewer/RepublishPrompts';
 import {
 	ActionDropdownMenu,
 	RepublishStrategyMenu,
@@ -47,10 +47,64 @@ import type {
 	RepublishDeadLetterResponseDto,
 	RepublishMessageIdStrategy,
 	SendMessageRequestDto,
+	SettleAction,
 	ViewerState,
 } from '../types/serviceBus';
 
-type ViewerAction = 'clear-displayed-message' | 'disconnect' | 'drop' | 'receive' | 'refresh' | 'republish' | 'send' | 'peek-count';
+type ViewerAction = 'clear-displayed-message' | 'disconnect' | 'drop' | 'receive' | 'refresh' | 'republish' | 'send' | 'settle' | 'renew-lock' | 'peek-count';
+const settlementActions: ReadonlyArray<{ action: SettleAction; label: string; colorClassName: string }> = [
+	{
+		action: 'complete',
+		label: 'Complete',
+		colorClassName: 'border-slate-200 bg-white text-slate-700 enabled:hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:enabled:hover:bg-slate-800',
+	},
+	{
+		action: 'abandon',
+		label: 'Abandon',
+		colorClassName: 'border-amber-200 bg-amber-50 text-amber-900 enabled:hover:bg-amber-100 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300 dark:enabled:hover:bg-amber-950/70',
+	},
+	{
+		action: 'deadLetter',
+		label: 'Dead-letter',
+		colorClassName: 'border-red-200 bg-red-50 text-red-800 enabled:hover:bg-red-100 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300 dark:enabled:hover:bg-red-950/70',
+	},
+];
+
+function SettlementButtons({
+	disabled,
+	onRefreshLock,
+	onSettle,
+}: {
+	disabled: boolean;
+	onRefreshLock?: () => void;
+	onSettle: (action: SettleAction) => void;
+}) {
+	const buttonClassName = 'inline-flex h-8 items-center rounded-lg border px-2.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 disabled:cursor-not-allowed disabled:opacity-50';
+
+	return settlementActions.map(({ action, label, colorClassName }) => (
+		<Fragment key={action}>
+			<button
+				type="button"
+				disabled={disabled}
+				className={cx(buttonClassName, colorClassName)}
+				onClick={() => onSettle(action)}
+			>
+				{label}
+			</button>
+			{action === 'complete' && onRefreshLock && (
+				<button
+					type="button"
+					disabled={disabled}
+					className={cx(buttonClassName, colorClassName)}
+					onClick={onRefreshLock}
+				>
+					Refresh lock
+				</button>
+			)}
+		</Fragment>
+	));
+}
+
 type RepublishTargetScope = 'all' | 'loaded';
 
 // Number of dead-letter messages each bounded bulk step processes per request (decided in Task 25-01).
@@ -119,6 +173,49 @@ export function ViewerPage() {
 	const currentViewer = viewer;
 	const selectedEntity = currentViewer?.selectedEntity;
 	const displayedMessage = selectedEntity?.displayedMessage;
+	const lockExpiration = Date.parse(displayedMessage?.lockedUntilUtc ?? '');
+	const [observedLock, setObservedLock] = useState<{ expiration: number; seconds: number } | null>(null);
+	const lockSeconds = observedLock?.expiration === lockExpiration ? observedLock.seconds : null;
+	const canSettleDisplayedMessage = lockSeconds !== null && lockSeconds > 0;
+	const displayedLockExpired = lockSeconds === 0;
+	const lockCountdown = lockSeconds === null
+		? null
+		: [Math.floor(lockSeconds / 60), lockSeconds % 60].map((value) => String(value).padStart(2, '0')).join(':');
+	const [receiveWarningLock, setReceiveWarningLock] = useState<{ expiration: number } | null>(null);
+	const lockNotice = displayedLockExpired
+		? 'Message lock expired.'
+		: receiveWarningLock?.expiration === lockExpiration
+			? 'Settle the locked message before receiving another one.'
+			: null;
+
+	useEffect(() => {
+		if (receiveWarningLock === null) {
+			return;
+		}
+
+		const timeout = window.setTimeout(() => setReceiveWarningLock(null), 30_000);
+		return () => window.clearTimeout(timeout);
+	}, [receiveWarningLock]);
+
+	useEffect(() => {
+		if (!Number.isFinite(lockExpiration)) {
+			return;
+		}
+
+		let timer: number;
+		const updateCountdown = () => {
+			const remaining = Math.max(0, lockExpiration - Date.now());
+			const seconds = Math.ceil(remaining / 1_000);
+			setObservedLock({ expiration: lockExpiration, seconds });
+
+			if (seconds > 0) {
+				timer = window.setTimeout(updateCountdown, remaining - (seconds - 1) * 1_000);
+			}
+		};
+
+		timer = window.setTimeout(updateCountdown, 0);
+		return () => window.clearTimeout(timer);
+	}, [lockExpiration]);
 	// Pending count per action: every in-flight operation is tracked independently, so a shorter
 	// action finishing (e.g. a Refresh) can never clear the busy state of a longer one that is still
 	// running (e.g. a bulk drop/republish). Counts stay balanced when the same action type overlaps.
@@ -150,6 +247,8 @@ export function ViewerPage() {
 	const [errorMessages, setErrorMessages] = useState<string[]>([]);
 	const [sendErrorMessages, setSendErrorMessages] = useState<string[]>([]);
 	const [selectionKey, setSelectionKey] = useState<string | null>(null);
+	const [pendingEntitySwitch, setPendingEntitySwitch] = useState<EntityIdDto | null>(null);
+	const entitySwitchRef = useRef<EntityIdDto | null>(null);
 	const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
 	const [receiveMode, setReceiveMode] = useStoredChoice<MessageReceiveMode>(
 		'receiveMode',
@@ -453,11 +552,7 @@ export function ViewerPage() {
 		});
 	};
 
-	const handleSelectEntity = async (entity: EntityIdDto) => {
-		if (bulkOperationLockRef.current) {
-			return;
-		}
-
+	const selectEntity = async (entity: EntityIdDto) => {
 		const requestId = ++selectionRequestRef.current;
 		const connectionGeneration = getConnectionGeneration();
 		const nextSelectionKey = getEntityKey(entity);
@@ -503,6 +598,34 @@ export function ViewerPage() {
 				setSelectionKey(null);
 			}
 		}
+	};
+
+	const handleSelectEntity = async (entity: EntityIdDto) => {
+		if (bulkOperationLockRef.current || isActionPending('receive') || isActionPending('settle') || isActionPending('renew-lock')) {
+			return;
+		}
+
+		if (lockExpiration > Date.now()) {
+			if (
+				entity.name === selectedEntity?.entityName &&
+				entity.topicName === selectedEntity.topicName &&
+				entity.type === entityMeta.typeLabel
+			) {
+				return;
+			}
+
+			setErrorMessages([]);
+			entitySwitchRef.current = entity;
+			setPendingEntitySwitch(entity);
+			return;
+		}
+
+		await selectEntity(entity);
+	};
+
+	const cancelEntitySwitch = () => {
+		entitySwitchRef.current = null;
+		setPendingEntitySwitch(null);
 	};
 
 	const handleRefresh = async () => {
@@ -570,6 +693,12 @@ export function ViewerPage() {
 	};
 
 	const handleReceive = async () => {
+		if (lockExpiration > Date.now()) {
+			setReceiveWarningLock({ expiration: lockExpiration });
+			return;
+		}
+
+		setReceiveWarningLock(null);
 		await runAction('receive', async () => {
 			const connectionGeneration = getConnectionGeneration();
 			const nextViewer = await serviceBusApi.receive({
@@ -591,6 +720,50 @@ export function ViewerPage() {
 			setExpandedRows(new Set());
 			setMessageSort(null);
 		});
+	};
+
+	const handleSettle = async (action: SettleAction) => {
+		setReceiveWarningLock(null);
+		if (selectionKey !== null || anyActionPending || !(lockExpiration > Date.now())) {
+			return false;
+		}
+
+		return runAction('settle', async () => {
+			const connectionGeneration = getConnectionGeneration();
+			const nextViewer = await serviceBusApi.settle(action);
+			if (syncViewer(nextViewer, connectionGeneration)) {
+				setExpandedRows(new Set());
+				setMessageSort(null);
+			}
+		});
+	};
+
+	const handleRenewLock = async () => {
+		if (selectionKey !== null || anyActionPending || !(lockExpiration > Date.now())) {
+			return;
+		}
+
+		await runAction('renew-lock', async () => {
+			const connectionGeneration = getConnectionGeneration();
+			const nextViewer = await serviceBusApi.renewLock();
+			if (syncViewer(nextViewer, connectionGeneration)) {
+				setReceiveWarningLock(null);
+			}
+		});
+	};
+
+	const finishEntitySwitch = async (target: EntityIdDto, action: SettleAction) => {
+		const connectionGeneration = getConnectionGeneration();
+		if (!await handleSettle(action)) {
+			return;
+		}
+
+		if (entitySwitchRef.current !== target || connectionGeneration !== getConnectionGeneration()) {
+			return;
+		}
+
+		cancelEntitySwitch();
+		await selectEntity(target);
 	};
 
 	const handleClearDisplayedMessage = async () => {
@@ -1496,7 +1669,7 @@ export function ViewerPage() {
 						displayPropertyLinks={Boolean(currentViewer?.isManagementApiAvailable)}
 						entityName={selectedEntity?.entityName ?? null}
 						onSelectEntity={handleSelectEntity}
-						selectionDisabled={isEntitySelectionLocked}
+						selectionDisabled={isEntitySelectionLocked || isActionPending('receive') || isActionPending('settle') || isActionPending('renew-lock')}
 						topicName={selectedEntity?.topicName ?? null}
 					/>
 
@@ -1548,7 +1721,7 @@ export function ViewerPage() {
 											type="button"
 											aria-label="Clear last received message"
 											title="Clear the displayed received message"
-											disabled={!displayedMessage || isActionPending('clear-displayed-message')}
+											disabled={!displayedMessage || isActionPending('clear-displayed-message') || isActionPending('settle') || isActionPending('renew-lock')}
 											className={cx(
 												'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[0.6875rem] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
 												!displayedMessage
@@ -1576,7 +1749,7 @@ export function ViewerPage() {
 													aria-label="Receive mode"
 													className="appearance-none whitespace-nowrap border-0 bg-white pl-2 pr-8 text-xs text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-500 disabled:cursor-not-allowed dark:bg-zinc-900 dark:text-slate-100"
 													value={receiveMode}
-													disabled={isActionPending('receive')}
+													disabled={isActionPending('receive') || isActionPending('settle') || isActionPending('renew-lock')}
 													onChange={(event) => setReceiveMode(event.target.value === 'peekLock' ? 'peekLock' : 'receiveAndDelete')}
 												>
 													<option value="receiveAndDelete">Receive and delete</option>
@@ -1588,8 +1761,8 @@ export function ViewerPage() {
 											</div>
 											<button
 												type="button"
-												className="inline-flex items-center gap-1.5 border-l border-slate-200 px-3 py-1.5 text-xs transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:border-zinc-800 dark:hover:bg-zinc-800 disabled:cursor-not-allowed"
-												disabled={isActionPending('receive')}
+												className="inline-flex w-28 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap border-l border-slate-200 px-3 py-1.5 text-xs transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:border-zinc-800 dark:hover:bg-zinc-800 disabled:cursor-not-allowed"
+												disabled={isActionPending('receive') || isActionPending('settle') || isActionPending('renew-lock')}
 												onClick={() => {
 													void handleReceive();
 												}}
@@ -1623,6 +1796,58 @@ export function ViewerPage() {
 										</button>
 									</div>
 								</div>
+
+								{(canSettleDisplayedMessage || displayedLockExpired) && (
+									<div className="flex items-center gap-2 border-b border-slate-200 px-4 py-2 dark:border-slate-800">
+										{canSettleDisplayedMessage && (
+											<span
+												role="timer"
+												aria-label="Time remaining on message lock"
+												title="Time remaining on message lock"
+												className="shrink-0 whitespace-nowrap text-xs text-slate-600 dark:text-slate-300"
+											>
+												<span className="max-sm:sr-only">Lock expires in </span>
+												<span className="font-mono tabular-nums">{lockCountdown}</span>
+											</span>
+										)}
+										{lockNotice && (
+											<div
+												role={displayedLockExpired ? 'status' : 'alert'}
+												title={lockNotice}
+												className={cx(
+													'flex h-8 min-w-0 flex-1 items-center justify-end gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2 text-xs font-medium text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200',
+													displayedLockExpired
+														? 'motion-safe:animate-[settlement-warning-enter_140ms_ease-out]'
+														: '[--settlement-warning-offset:-32px] motion-safe:animate-[settlement-warning-enter_220ms_ease-out]',
+												)}
+											>
+												<span className="material-icons-round shrink-0 text-sm" aria-hidden="true">
+													warning_amber
+												</span>
+												<span className="truncate">{lockNotice}</span>
+												{!displayedLockExpired && (
+													<button
+														type="button"
+														aria-label="Dismiss receive warning"
+														className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-black/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current dark:hover:bg-white/10"
+														onClick={() => setReceiveWarningLock(null)}
+													>
+														<span className="material-icons-round text-sm" aria-hidden="true">close</span>
+													</button>
+												)}
+											</div>
+										)}
+										{canSettleDisplayedMessage && (
+											<div role="group" aria-label="Locked message actions" className="ml-auto flex flex-wrap justify-end gap-2">
+												<SettlementButtons
+													disabled={selectionKey !== null || anyActionPending}
+													onRefreshLock={handleRenewLock}
+													onSettle={handleSettle}
+												/>
+											</div>
+										)}
+									</div>
+								)}
 
 								<div
 									id="lastReceivedMessageContent"
@@ -2056,6 +2281,32 @@ export function ViewerPage() {
 						</div>
 					</main>
 				</div>
+
+				{pendingEntitySwitch && (
+					<PromptDialogShell
+						cancelClassName="mr-auto"
+						title="Settle the locked message before switching"
+						onCancel={cancelEntitySwitch}
+						footerActions={
+							<div className="ml-2 flex flex-wrap gap-2">
+								<SettlementButtons
+									disabled={!canSettleDisplayedMessage || anyActionPending}
+									onSettle={(action) => void finishEntitySwitch(pendingEntitySwitch, action)}
+								/>
+							</div>
+						}
+					>
+						<p className="mb-3 break-words text-sm text-slate-700 dark:text-slate-200">
+							Switch to <strong>{pendingEntitySwitch.name}</strong>
+						</p>
+						<p className="text-sm text-slate-700 dark:text-slate-200">
+							{canSettleDisplayedMessage
+								? 'Choose how to settle the locked message, or cancel to stay on the current queue or subscription.'
+								: 'The message lock expired. Close this dialog to select another queue or subscription.'}
+						</p>
+						<Alert className="mt-3" messages={errorMessages} tone="error" />
+					</PromptDialogShell>
+				)}
 
 				{republishPrompt ? (
 					<RepublishManualIdPrompt

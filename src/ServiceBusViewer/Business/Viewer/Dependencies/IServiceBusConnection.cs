@@ -120,6 +120,19 @@ public interface IServiceBusConnection : IAsyncDisposable
 	/// <returns>A task that completes with the received message or <c>null</c> if none available.</returns>
 	Task<ReceivedMessage?> ReceiveMessageAsync(EntityId entityId, string? sessionId, MessageReceiveMode receiveMode, CancellationToken cancellationToken);
 
+	/// <summary>Settles the retained message using the receiver that acquired its lock.</summary>
+	/// <param name="entityId">The entity from which the retained message was received.</param>
+	/// <param name="settlement">The disposition to apply to the message.</param>
+	/// <param name="cancellationToken">The token that cancels the operation.</param>
+	/// <returns><c>true</c> after settlement, or <c>false</c> if the entity has no valid retained lock.</returns>
+	Task<bool> SettleLockedMessageAsync(EntityId entityId, MessageSettlement settlement, CancellationToken cancellationToken);
+
+	/// <summary>Renews the retained message or session lock for the requested entity.</summary>
+	/// <param name="entityId">The entity that owns the retained message.</param>
+	/// <param name="cancellationToken">The token that cancels the operation.</param>
+	/// <returns>The renewed broker expiration, or null if the lock is unavailable.</returns>
+	Task<DateTimeOffset?> RenewLockedMessageAsync(EntityId entityId, CancellationToken cancellationToken);
+
 	/// <summary>Sends a message to the requested entity.</summary>
 	/// <param name="entityId">Identifier of the entity to send to.</param>
 	/// <param name="command">Command containing the message body and associated properties.</param>

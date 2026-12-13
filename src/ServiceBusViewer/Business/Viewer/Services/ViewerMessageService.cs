@@ -274,6 +274,65 @@ internal sealed class ViewerMessageService(ILogger<ViewerMessageService> logger)
 	}
 
 	/// <inheritdoc/>
+	public async Task<ViewerState> SettleAsync(IViewerSessionState session, MessageSettlement settlement, CancellationToken cancellationToken)
+	{
+		await session.Gate.WaitAsync(cancellationToken);
+
+		try {
+			using var operationCancellationSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session.ConnectionCancellationToken);
+			CancellationToken operationCancellationToken = operationCancellationSource.Token;
+			IServiceBusConnection connection = session.Connection ?? throw new ViewerNotConnectedException();
+
+			if (session.SelectedEntityId is not { } entityId || session.DisplayedMessage is null
+				|| !await connection.SettleLockedMessageAsync(entityId, settlement, operationCancellationToken))
+				throw new ViewerMessageLockUnavailableException();
+
+			session.DisplayedMessage = null;
+
+			try {
+				session.CurrentMessages = await connection.PeekMessagesAsync(entityId, session.PeekMessageCount, operationCancellationToken);
+			}
+			catch (OperationCanceledException) when (operationCancellationToken.IsCancellationRequested) {
+				throw;
+			}
+			catch (Exception exception) {
+				_logger.LogWarning(
+					"Message settlement succeeded, but refreshing the peeked message list failed. Error type: {ErrorType}.",
+					exception.GetType().FullName);
+			}
+
+			await connection.RefreshEntityMessageCountsAsync(entityId, operationCancellationToken);
+
+			return session.ToViewerState(connection);
+		}
+		finally {
+			session.Gate.Release();
+		}
+	}
+
+	/// <inheritdoc/>
+	public async Task<ViewerState> RenewLockAsync(IViewerSessionState session, CancellationToken cancellationToken)
+	{
+		await session.Gate.WaitAsync(cancellationToken);
+
+		try {
+			using var operationCancellationSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session.ConnectionCancellationToken);
+			IServiceBusConnection connection = session.Connection ?? throw new ViewerNotConnectedException();
+
+			if (session.SelectedEntityId is not { } entityId || session.DisplayedMessage is not { } message
+				|| await connection.RenewLockedMessageAsync(entityId, operationCancellationSource.Token) is not { } expiration)
+				throw new ViewerMessageLockUnavailableException();
+
+			session.DisplayedMessage = message with { LockedUntilUtc = expiration };
+
+			return session.ToViewerState(connection);
+		}
+		finally {
+			session.Gate.Release();
+		}
+	}
+
+	/// <inheritdoc/>
 	public async Task<ViewerState> ClearDisplayedMessageAsync(IViewerSessionState session, CancellationToken cancellationToken)
 	{
 		await session.Gate.WaitAsync(cancellationToken);

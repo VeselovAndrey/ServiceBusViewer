@@ -23,7 +23,7 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 	private readonly ServiceBusAdministrationClient? _adminClient;
 	private readonly bool _usesDevelopmentEmulator;
 	private readonly List<EntityProperties> _availableEntities = [];
-	private (ServiceBusReceiver Receiver, ServiceBusReceivedMessage Message)? _lockedMessage;
+	private (EntityId EntityId, ServiceBusReceiver Receiver, ServiceBusReceivedMessage Message)? _lockedMessage;
 	private bool _disposed;
 
 	public ServiceBusConnection(
@@ -387,6 +387,8 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 			cancellationToken);
 	}
 
+	/// <inheritdoc/>
+	/// <remarks>Peek-lock mode retains the receiver and message for later settlement on this connection.</remarks>
 	public async Task<ReceivedMessage?> ReceiveMessageAsync(EntityId entityId, string? sessionId, MessageReceiveMode receiveMode, CancellationToken cancellationToken)
 	{
 		ObjectDisposedException.ThrowIf(_disposed, this);
@@ -411,8 +413,10 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 				await receiver.CompleteMessageAsync(message, cancellationToken);
 
 			ReceivedMessage receivedMessage = ConvertToReceivedMessage(message);
-			if (receiveMode == MessageReceiveMode.PeekLock)
-				_lockedMessage = (receiver, message);
+			if (receiveMode == MessageReceiveMode.PeekLock) {
+				receivedMessage = receivedMessage with { LockedUntilUtc = GetLockExpiration(receiver, message) };
+				_lockedMessage = (entityId, receiver, message);
+			}
 
 			return receivedMessage;
 		}
@@ -420,6 +424,67 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 			if (_lockedMessage is null)
 				await receiver.DisposeAsync();
 		}
+	}
+
+	/// <inheritdoc/>
+	public async Task<bool> SettleLockedMessageAsync(EntityId entityId, MessageSettlement settlement, CancellationToken cancellationToken)
+	{
+		ObjectDisposedException.ThrowIf(_disposed, this);
+
+		if (_lockedMessage is not { } lockedMessage || lockedMessage.EntityId != entityId)
+			return false;
+
+		ServiceBusReceiver receiver = lockedMessage.Receiver;
+		ServiceBusReceivedMessage message = lockedMessage.Message;
+		if (GetLockExpiration(receiver, message) <= DateTimeOffset.UtcNow) {
+			await ReleaseLockedMessageAsync();
+			return false;
+		}
+
+		try {
+			await (settlement switch {
+				MessageSettlement.Complete => receiver.CompleteMessageAsync(message, cancellationToken),
+				MessageSettlement.Abandon => receiver.AbandonMessageAsync(message, cancellationToken: cancellationToken),
+				MessageSettlement.DeadLetter => receiver.DeadLetterMessageAsync(message, cancellationToken: cancellationToken),
+				_ => throw new ArgumentOutOfRangeException(nameof(settlement))
+			});
+		}
+		catch (ServiceBusException exception) when (exception.Reason is ServiceBusFailureReason.MessageLockLost or ServiceBusFailureReason.SessionLockLost) {
+			await ReleaseLockedMessageAsync();
+			return false;
+		}
+
+		await ReleaseLockedMessageAsync();
+		return true;
+	}
+
+	/// <inheritdoc/>
+	public async Task<DateTimeOffset?> RenewLockedMessageAsync(EntityId entityId, CancellationToken cancellationToken)
+	{
+		ObjectDisposedException.ThrowIf(_disposed, this);
+
+		if (_lockedMessage is not { } lockedMessage || lockedMessage.EntityId != entityId)
+			return null;
+
+		ServiceBusReceiver receiver = lockedMessage.Receiver;
+		ServiceBusReceivedMessage message = lockedMessage.Message;
+		if (GetLockExpiration(receiver, message) <= DateTimeOffset.UtcNow) {
+			await ReleaseLockedMessageAsync();
+			return null;
+		}
+
+		try {
+			if (receiver is ServiceBusSessionReceiver sessionReceiver)
+				await sessionReceiver.RenewSessionLockAsync(cancellationToken);
+			else
+				await receiver.RenewMessageLockAsync(message, cancellationToken);
+		}
+		catch (ServiceBusException exception) when (exception.Reason is ServiceBusFailureReason.MessageLockLost or ServiceBusFailureReason.SessionLockLost) {
+			await ReleaseLockedMessageAsync();
+			return null;
+		}
+
+		return GetLockExpiration(receiver, message);
 	}
 
 	public async Task SendMessageAsync(EntityId entityId, SendCommand command, CancellationToken cancellationToken)
@@ -768,6 +833,9 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 
 		return copy;
 	}
+
+	private static DateTimeOffset GetLockExpiration(ServiceBusReceiver receiver, ServiceBusReceivedMessage message)
+		=> receiver is ServiceBusSessionReceiver sessionReceiver ? sessionReceiver.SessionLockedUntil : message.LockedUntil;
 
 	private async Task ReleaseLockedMessageAsync()
 	{

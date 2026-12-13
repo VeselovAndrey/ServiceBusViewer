@@ -85,7 +85,8 @@ internal static class BusinessModelMapping
 
 			message.ApplicationProperties.ToDictionary(
 				pair => pair.Key,
-				pair => new ReceivedMessageApplicationProperty(ResponseMapping.NormalizeObjectValue(pair.Value) ?? string.Empty, ResponseMapping.GetApplicationPropertyType(pair.Value))));
+				pair => new ReceivedMessageApplicationProperty(ResponseMapping.NormalizeObjectValue(pair.Value) ?? string.Empty, ResponseMapping.GetApplicationPropertyType(pair.Value))),
+			message.LockedUntilUtc);
 
 	/// <summary>Maps business-contract viewer state to an API response model.</summary>
 	internal static ViewerState ToApiModel(this BusinessViewerState state)

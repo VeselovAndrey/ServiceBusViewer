@@ -9,7 +9,7 @@ The repository also includes the `SolidCode.Aspire.Hosting.ServiceBusViewer` Asp
 - Automatically browse an Azure namespace when the primary connection has Manage permission, or connect directly to a queue or subscription.
 - Browse queues, topics, subscriptions, entity properties, and subscription filters.
 - Peek and receive messages from queues or topic subscriptions, including session-enabled entities, with a configurable peek count (presets 1-100 or a custom value up to 500) persisted in the browser.
-- Receive and delete a message immediately, or use Peek-lock to hold it in Service Bus for the current viewer session.
+- Receive and delete a message immediately, or use Peek-lock to hold it in Service Bus for the current viewer session. Complete, abandon, dead-letter, or refresh the lock on the displayed message while its lock is valid.
 - View the selected entity's dead-lettered messages with their dead-letter reason and source, and refresh the dead-letter list as the queue's contents change.
 - Republish dead-lettered messages to the original entity, one at a time or in bulk. Bulk republish can target the whole queue or only the messages currently loaded in the viewer, and lets you choose how the copied message's id is assigned. The selected bulk scope is saved in the browser.
 - Drop dead-lettered messages individually or in bulk. Bulk Drop can target the whole queue or only the messages currently loaded in the viewer, with a confirmation and affected and failed counts reported for the operation.

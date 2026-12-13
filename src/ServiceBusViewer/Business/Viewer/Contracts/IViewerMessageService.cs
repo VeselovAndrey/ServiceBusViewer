@@ -73,6 +73,21 @@ public interface IViewerMessageService
 	/// <returns>TThe viewer state after attempting to receive a message.</returns>
 	Task<ViewerState> ReceiveAsync(IViewerSessionState session, string? sessionId, MessageReceiveMode receiveMode, CancellationToken cancellationToken);
 
+	/// <summary>Settles the displayed peek-locked message and clears it from the viewer.</summary>
+	/// <param name="session">The viewer session holding the displayed message.</param>
+	/// <param name="settlement">The disposition to apply to the message.</param>
+	/// <param name="cancellationToken">The token that cancels the operation.</param>
+	/// <returns>The viewer state after successful settlement.</returns>
+	Task<ViewerState> SettleAsync(IViewerSessionState session, MessageSettlement settlement, CancellationToken cancellationToken);
+
+	/// <summary>Renews the lock on the displayed message and returns the updated viewer state.</summary>
+	/// <param name="session">The viewer session holding the displayed message.</param>
+	/// <param name="cancellationToken">The token that cancels the operation.</param>
+	/// <returns>The viewer state with the renewed broker expiration.</returns>
+	/// <exception cref="ViewerNotConnectedException">The viewer session has no active connection.</exception>
+	/// <exception cref="InvalidOperationException">The displayed message has no valid lock.</exception>
+	Task<ViewerState> RenewLockAsync(IViewerSessionState session, CancellationToken cancellationToken);
+
 	/// <summary>Removes the last received message from the session so a restored client session does not redisplay it.</summary>
 	/// <param name="session">The viewer session state to update.</param>
 	/// <param name="cancellationToken">Optional <seealso cref="CancellationToken"/> to propagate notifications that the operation should be cancelled.</param>
