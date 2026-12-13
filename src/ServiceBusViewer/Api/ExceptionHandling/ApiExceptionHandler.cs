@@ -77,6 +77,7 @@ internal sealed class ApiExceptionHandler(
 		=> exception switch {
 			ViewerAlreadyConnectedException => new KnownExceptionResponse(StatusCodes.Status409Conflict, "Already connected", exception.Message),
 			ViewerNotConnectedException => new KnownExceptionResponse(StatusCodes.Status409Conflict, "Not connected", exception.Message),
+			ViewerMessageLockUnavailableException => new KnownExceptionResponse(StatusCodes.Status409Conflict, "Message lock unavailable", exception.Message),
 			SendMessageValidationException => new KnownExceptionResponse(StatusCodes.Status400BadRequest, "Invalid request", exception.Message),
 			OperationCanceledException => new KnownExceptionResponse(StatusCodes.Status409Conflict, "Operation cancelled", "The Service Bus operation was cancelled because the viewer disconnected."),
 			ArgumentException or FormatException or JsonException or BadHttpRequestException => new KnownExceptionResponse(StatusCodes.Status400BadRequest, "Invalid request", exception.Message),

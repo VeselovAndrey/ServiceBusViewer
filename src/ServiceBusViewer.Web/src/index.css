@@ -349,6 +349,18 @@
 
 /* Cell content keeps its own height (e.g. the 28px action buttons) even when cell padding and
    line-height collapse, so the content itself must shrink to zero for the row to reach zero. */
+@keyframes settlement-warning-enter {
+  from {
+    opacity: 0;
+    transform: translateX(var(--settlement-warning-offset, -10px));
+  }
+
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
 @keyframes message-row-content-collapse {
   0%,
   35% {

@@ -55,6 +55,7 @@ export interface ReceivedMessageDto {
 	body: string;
 	properties: ReceivedMessagePropertiesDto;
 	applicationProperties: Record<string, ReceivedMessageApplicationPropertyDto> | null;
+	lockedUntilUtc?: string | null;
 }
 
 export interface SelectedEntityView {
@@ -105,6 +106,8 @@ export interface ReceiveRequestDto {
 	receiveSessionId: string | null;
 	receiveMode?: MessageReceiveMode;
 }
+
+export type SettleAction = 'complete' | 'abandon' | 'deadLetter';
 
 export type ApplicationPropertyType =
 	| 'String'

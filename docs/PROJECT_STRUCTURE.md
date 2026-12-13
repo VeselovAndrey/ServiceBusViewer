@@ -29,7 +29,7 @@ ServiceBusViewer/
 │  │  │  │  ├─ SessionState/                 <-- Initial session-state payload for the current browser session
 │  │  │  │  ├─ Connection/                   <-- Connect/disconnect endpoints
 │  │  │  │  ├─ Entities/                     <-- Queue/topic/subscription details endpoints
-│  │  │  │  └─ Viewer/                       <-- Viewer state, receive (optional receiveMode: receiveAndDelete or peekLock), refresh, peek-count update, dead-letter refresh, dead-letter republish, dead-letter drop, select, and send endpoints
+│  │  │  │  └─ Viewer/                       <-- Viewer state, receive (optional receiveMode: receiveAndDelete or peekLock), settle, renew lock, refresh, peek-count update, dead-letter refresh, dead-letter republish, dead-letter drop, select, and send endpoints
 │  │  │  └─ Models/                          <-- API-facing models; viewer responses keep connection fields top-level and group selected-entity data under nullable SelectedEntityView
 │  │  ├─ Configuration/                      <-- Application-owned configuration adapters used by backend consumers
 │  │  │  ├─ ApplicationContainerConfiguration.cs <-- Backend service registration composition
