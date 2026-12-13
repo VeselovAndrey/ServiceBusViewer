@@ -3,6 +3,7 @@ namespace ServiceBusViewer.UnitTests.Business.Viewer.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using ServiceBusViewer.Business.Viewer.Contracts;
+using ServiceBusViewer.Business.Viewer.Contracts.Models;
 using ServiceBusViewer.Business.Viewer.Contracts.ServiceBus;
 using ServiceBusViewer.Business.Viewer.Dependencies;
 using ServiceBusViewer.Business.Viewer.Services;
@@ -141,7 +142,7 @@ public sealed class ViewerMessageServiceTests
 		IServiceBusConnection connection = Substitute.For<IServiceBusConnection>();
 		connection.AvailableEntities.Returns((IReadOnlyList<EntityProperties>)[queue]);
 		connection.GetEntityProperties(new QueueEntityId(queueName)).Returns(queue);
-		connection.ReceiveMessageAsync(new QueueEntityId(queueName), "session-42", Arg.Any<CancellationToken>()).Returns((ReceivedMessage?)null);
+		connection.ReceiveMessageAsync(new QueueEntityId(queueName), "session-42", MessageReceiveMode.ReceiveAndDelete, Arg.Any<CancellationToken>()).Returns((ReceivedMessage?)null);
 		connection.PeekMessagesAsync(new QueueEntityId(queueName), 50, Arg.Any<CancellationToken>()).Returns(refreshedMessages);
 
 		var service = new ViewerMessageService(NullLogger<ViewerMessageService>.Instance);
@@ -151,13 +152,13 @@ public sealed class ViewerMessageServiceTests
 		session.SelectedEntityId = new QueueEntityId(queueName);
 
 		// Act
-		ViewerState state = await service.ReceiveAsync(session, "session-42", CancellationToken.None);
+		ViewerState state = await service.ReceiveAsync(session, "session-42", MessageReceiveMode.ReceiveAndDelete, CancellationToken.None);
 
 		// Assert
 		Assert.Equal("session-42", session.ReceiveSessionId);
 		Assert.Equal(refreshedMessages, session.CurrentMessages);
 		Assert.True(state.HasMoreMessages);
-		await connection.Received(1).ReceiveMessageAsync(new QueueEntityId(queueName), "session-42", Arg.Any<CancellationToken>());
+		await connection.Received(1).ReceiveMessageAsync(new QueueEntityId(queueName), "session-42", MessageReceiveMode.ReceiveAndDelete, Arg.Any<CancellationToken>());
 	}
 
 	[Fact]
@@ -185,7 +186,7 @@ public sealed class ViewerMessageServiceTests
 		// Assert
 		Assert.Null(session.DisplayedMessage);
 		Assert.Null(state.DisplayedMessage);
-		await connection.DidNotReceive().ReceiveMessageAsync(Arg.Any<EntityId>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+		await connection.DidNotReceive().ReceiveMessageAsync(Arg.Any<EntityId>(), Arg.Any<string?>(), Arg.Any<MessageReceiveMode>(), Arg.Any<CancellationToken>());
 		await connection.DidNotReceive().PeekMessagesAsync(Arg.Any<EntityId>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
 	}
 
@@ -316,7 +317,7 @@ public sealed class ViewerMessageServiceTests
 		IServiceBusConnection connection = Substitute.For<IServiceBusConnection>();
 		connection.AvailableEntities.Returns((IReadOnlyList<EntityProperties>)[queue]);
 		connection.GetEntityProperties(new QueueEntityId(queueName)).Returns(queue);
-		connection.ReceiveMessageAsync(new QueueEntityId(queueName), null, Arg.Any<CancellationToken>()).Returns((ReceivedMessage?)null);
+		connection.ReceiveMessageAsync(new QueueEntityId(queueName), null, MessageReceiveMode.ReceiveAndDelete, Arg.Any<CancellationToken>()).Returns((ReceivedMessage?)null);
 		connection.PeekMessagesAsync(new QueueEntityId(queueName), 50, Arg.Any<CancellationToken>()).Returns(ReceivedMessageList.Empty);
 
 		var service = new ViewerMessageService(NullLogger<ViewerMessageService>.Instance);
@@ -326,7 +327,7 @@ public sealed class ViewerMessageServiceTests
 		session.SelectedEntityId = new QueueEntityId(queueName);
 
 		// Act
-		await service.ReceiveAsync(session, null, CancellationToken.None);
+		await service.ReceiveAsync(session, null, MessageReceiveMode.ReceiveAndDelete, CancellationToken.None);
 
 		// Assert
 		await connection.Received(1).RefreshEntityMessageCountsAsync(new QueueEntityId(queueName), Arg.Any<CancellationToken>());

@@ -99,8 +99,11 @@ export interface UpdatePeekMessageCountRequestDto {
 	peekMessageCount: number;
 }
 
+export type MessageReceiveMode = 'receiveAndDelete' | 'peekLock';
+
 export interface ReceiveRequestDto {
 	receiveSessionId: string | null;
+	receiveMode?: MessageReceiveMode;
 }
 
 export type ApplicationPropertyType =

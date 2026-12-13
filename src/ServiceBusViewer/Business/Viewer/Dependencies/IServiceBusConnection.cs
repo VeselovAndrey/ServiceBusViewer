@@ -1,6 +1,7 @@
 namespace ServiceBusViewer.Business.Viewer.Dependencies;
 
 using ServiceBusViewer.Business.Viewer.Contracts;
+using ServiceBusViewer.Business.Viewer.Contracts.Models;
 using ServiceBusViewer.Business.Viewer.Contracts.ServiceBus;
 
 /// <summary>
@@ -117,7 +118,7 @@ public interface IServiceBusConnection : IAsyncDisposable
 	/// <param name="sessionId">Session id to receive from, or <c>null</c> for non-session receive or next available session.</param>
 	/// <param name="cancellationToken">Optional <seealso cref="CancellationToken"/> to propagate notifications that the operation should be cancelled.</param>
 	/// <returns>A task that completes with the received message or <c>null</c> if none available.</returns>
-	Task<ReceivedMessage?> ReceiveMessageAsync(EntityId entityId, string? sessionId, CancellationToken cancellationToken);
+	Task<ReceivedMessage?> ReceiveMessageAsync(EntityId entityId, string? sessionId, MessageReceiveMode receiveMode, CancellationToken cancellationToken);
 
 	/// <summary>Sends a message to the requested entity.</summary>
 	/// <param name="entityId">Identifier of the entity to send to.</param>

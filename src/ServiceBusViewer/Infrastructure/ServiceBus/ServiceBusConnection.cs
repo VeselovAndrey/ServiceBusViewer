@@ -4,6 +4,7 @@ using System.Globalization;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusViewer.Business.Viewer.Contracts;
+using ServiceBusViewer.Business.Viewer.Contracts.Models;
 using ServiceBusViewer.Business.Viewer.Contracts.ServiceBus;
 using ServiceBusViewer.Business.Viewer.Dependencies;
 
@@ -22,6 +23,7 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 	private readonly ServiceBusAdministrationClient? _adminClient;
 	private readonly bool _usesDevelopmentEmulator;
 	private readonly List<EntityProperties> _availableEntities = [];
+	private (ServiceBusReceiver Receiver, ServiceBusReceivedMessage Message)? _lockedMessage;
 	private bool _disposed;
 
 	public ServiceBusConnection(
@@ -385,15 +387,39 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 			cancellationToken);
 	}
 
-	public async Task<ReceivedMessage?> ReceiveMessageAsync(EntityId entityId, string? sessionId, CancellationToken cancellationToken)
+	public async Task<ReceivedMessage?> ReceiveMessageAsync(EntityId entityId, string? sessionId, MessageReceiveMode receiveMode, CancellationToken cancellationToken)
 	{
 		ObjectDisposedException.ThrowIf(_disposed, this);
 
 		EntityProperties entity = GetEntityProperties(entityId);
 
-		return entity.RequiresSession
-			? await ReceiveSessionMessageAsync(entity, sessionId, cancellationToken)
-			: await ReceiveNonSessionMessageAsync(entity, cancellationToken);
+		await ReleaseLockedMessageAsync();
+
+		ServiceBusReceiver? receiver = entity.RequiresSession
+			? await TryGetSessionReceiverAsync(entity, sessionId, cancellationToken)
+			: GetReceiver(entity);
+
+		if (receiver is null)
+			return null;
+
+		try {
+			ServiceBusReceivedMessage? message = await receiver.ReceiveMessageAsync(_emptyReceiveWaitTime, cancellationToken);
+			if (message is null)
+				return null;
+
+			if (receiveMode == MessageReceiveMode.ReceiveAndDelete)
+				await receiver.CompleteMessageAsync(message, cancellationToken);
+
+			ReceivedMessage receivedMessage = ConvertToReceivedMessage(message);
+			if (receiveMode == MessageReceiveMode.PeekLock)
+				_lockedMessage = (receiver, message);
+
+			return receivedMessage;
+		}
+		finally {
+			if (_lockedMessage is null)
+				await receiver.DisposeAsync();
+		}
 	}
 
 	public async Task SendMessageAsync(EntityId entityId, SendCommand command, CancellationToken cancellationToken)
@@ -503,7 +529,12 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 
 		_disposed = true;
 		_availableEntities.Clear();
-		await _client.DisposeAsync();
+		try {
+			await ReleaseLockedMessageAsync();
+		}
+		finally {
+			await _client.DisposeAsync();
+		}
 	}
 
 	private ServiceBusReceiver GetReceiver(EntityProperties entity)
@@ -738,36 +769,13 @@ internal sealed class ServiceBusConnection : IServiceBusConnection
 		return copy;
 	}
 
-	private async Task<ReceivedMessage?> ReceiveNonSessionMessageAsync(EntityProperties entity, CancellationToken cancellationToken)
+	private async Task ReleaseLockedMessageAsync()
 	{
-		await using ServiceBusReceiver receiver = GetReceiver(entity);
-		ServiceBusReceivedMessage? message = await receiver.ReceiveMessageAsync(_emptyReceiveWaitTime, cancellationToken);
+		if (_lockedMessage is not { } lockedMessage)
+			return;
 
-		if (message is null)
-			return null;
-
-		await receiver.CompleteMessageAsync(message, cancellationToken);
-
-		return ConvertToReceivedMessage(message);
-	}
-
-	private async Task<ReceivedMessage?> ReceiveSessionMessageAsync(EntityProperties entity, string? sessionId, CancellationToken cancellationToken)
-	{
-		ServiceBusSessionReceiver? receiver = await TryGetSessionReceiverAsync(entity, sessionId, cancellationToken);
-
-		if (receiver is null)
-			return null;
-
-		await using (receiver) {
-			ServiceBusReceivedMessage? message = await receiver.ReceiveMessageAsync(_emptyReceiveWaitTime, cancellationToken);
-
-			if (message is null)
-				return null;
-
-			await receiver.CompleteMessageAsync(message, cancellationToken);
-
-			return ConvertToReceivedMessage(message);
-		}
+		_lockedMessage = null;
+		await lockedMessage.Receiver.DisposeAsync();
 	}
 
 	private async Task<ServiceBusSessionReceiver?> TryGetSessionReceiverAsync(EntityProperties entity, string? sessionId, CancellationToken cancellationToken)
