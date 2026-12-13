@@ -460,6 +460,42 @@ export function ViewerPage() {
 		[startAction, finishAction],
 	);
 
+	const refreshedExpiredLockRef = useRef<string | null>(null);
+	const expiredLockKey = displayedLockExpired && displayedMessage && selectedEntity
+		? JSON.stringify([
+			getConnectionGeneration(),
+			selectedEntity.topicName,
+			selectedEntity.entityName,
+			displayedMessage.properties.sequenceNumber,
+			lockExpiration,
+		])
+		: null;
+
+	useEffect(() => {
+		if (!expiredLockKey) {
+			refreshedExpiredLockRef.current = null;
+			return;
+		}
+
+		if (anyActionPending || selectionKey !== null || refreshedExpiredLockRef.current === expiredLockKey) {
+			return;
+		}
+
+		refreshedExpiredLockRef.current = expiredLockKey;
+		const connectionGeneration = getConnectionGeneration();
+		const selectionRequest = selectionRequestRef.current;
+		void runAction('refresh', async () => {
+			const nextViewer = await serviceBusApi.refreshViewer();
+			if (selectionRequest === selectionRequestRef.current) {
+				syncViewer(nextViewer, connectionGeneration);
+			}
+		});
+	}, [anyActionPending, expiredLockKey, getConnectionGeneration, runAction, selectionKey, syncViewer]);
+
+	const lockedSequenceNumber = !deadLetterMode && canSettleDisplayedMessage
+		? displayedMessage?.properties.sequenceNumber
+		: undefined;
+
 	const activeMessagePropertyRows = useMemo(() => {
 		if (!displayedMessage) {
 			return [];
@@ -2074,6 +2110,7 @@ export function ViewerPage() {
 												{displayedMessageRows.map(({ loadIndex, message }) => {
 													const rowKey = createMessageRowKey(message, loadIndex);
 													const isExpanded = expandedRows.has(rowKey);
+													const isLockedByViewer = message.properties.sequenceNumber === lockedSequenceNumber;
 													const deadLetterPropertyRows: Array<[string, string]> = deadLetterMode
 														? [
 															['Dead Letter Reason', formatNullable(message.properties.deadLetterReason)],
@@ -2116,9 +2153,24 @@ export function ViewerPage() {
 														<Fragment key={rowKey}>
 															<tr className={`${MESSAGE_ROW_BASE_CLASS}${showMessageStateFilter && effectiveStateFilter === 'all' && message.properties.state === 'scheduled' ? ' bg-brand-50/60 dark:bg-brand-950/20' : ''}${removingSequenceNumbers.get(message.properties.sequenceNumber) === 'drop' ? ' message-row-dropping' : removingSequenceNumbers.has(message.properties.sequenceNumber) ? ' message-row-removing' : ''}`}>
 																<td className="px-4 py-3">
-																	<div className="font-mono text-xs text-slate-700 dark:text-slate-200">
-																		{message.properties.messageId}
+																	<div className="flex items-center gap-1 font-mono text-xs text-slate-700 dark:text-slate-200">
+																		{isLockedByViewer && (
+																			<span
+																				className="material-icons-round shrink-0 text-sm text-brand-700 dark:text-brand-300"
+																				role="img"
+																				aria-label="Locked by this viewer"
+																				title="Locked by this viewer"
+																			>
+																				lock
+																			</span>
+																		)}
+																		<span>{message.properties.messageId}</span>
 																	</div>
+																	{isLockedByViewer && (
+																		<div className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+																			Lock expires {formatDateTime(displayedMessage?.lockedUntilUtc)} (local time)
+																		</div>
+																	)}
 																</td>
 																{showPartitionKey && (
 																	<td className="col-partition-key px-4 py-3 font-mono text-xs text-slate-700 dark:text-slate-200">

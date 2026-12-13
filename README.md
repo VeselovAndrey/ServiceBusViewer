@@ -9,7 +9,7 @@ The repository also includes the `SolidCode.Aspire.Hosting.ServiceBusViewer` Asp
 - Automatically browse an Azure namespace when the primary connection has Manage permission, or connect directly to a queue or subscription.
 - Browse queues, topics, subscriptions, entity properties, and subscription filters.
 - Peek and receive messages from queues or topic subscriptions, including session-enabled entities, with a configurable peek count (presets 1-100 or a custom value up to 500) persisted in the browser.
-- Receive and delete a message immediately, or use Peek-lock to hold it in Service Bus for the current viewer session. Complete, abandon, dead-letter, or refresh the lock on the displayed message while its lock is valid.
+- **Receive and delete** is the default and removes the message immediately. Choose **Peek lock** to hold the message for the current viewer session. While the lock is valid, the viewer shows a live countdown, marks the matching peeked row **Locked by this viewer**, and lets you complete, abandon, dead-letter, or refresh the lock. On expiry, the message stays visible, the lock controls and marker disappear, and the peeked list refreshes automatically.
 - View the selected entity's dead-lettered messages with their dead-letter reason and source, and refresh the dead-letter list as the queue's contents change.
 - Republish dead-lettered messages to the original entity, one at a time or in bulk. Bulk republish can target the whole queue or only the messages currently loaded in the viewer, and lets you choose how the copied message's id is assigned. The selected bulk scope is saved in the browser.
 - Drop dead-lettered messages individually or in bulk. Bulk Drop can target the whole queue or only the messages currently loaded in the viewer, with a confirmation and affected and failed counts reported for the operation.
@@ -118,12 +118,14 @@ The server issues session cookies for viewer API requests and replaces the cooki
 
 ## Version history
 
-## 1.5.0 (2026-12-13)
+## 1.6.0 (2026-12-13)
 
-- **Security:** The viewer issues its own browser-session tokens and rotates them after a successful connection. Only viewer API endpoints allocate sessions. The server limits new sessions and disposes idle connections.
+- **Security:** The viewer issues browser-session tokens and invalidates the previous token after a successful connection. Only viewer API endpoints allocate sessions. Each process admits up to 16 new sessions per minute and holds up to 128 sessions. Idle sessions expire after one hour and their connections are disposed.
 - **Security:** Credentialed CORS is limited to explicitly configured origins in Development and disabled in Production. The viewer also sends `X-Frame-Options: DENY` to prevent framing.
-- **Added:** Windows and Linux Desktop support multiple instances by default. Set `"instanceMode": "single"` in `desktop-settings.json` beside the executable to use a single instance.
-- **Added:** Bulk Drop and Republish can target only the messages currently loaded in the dead-letter viewer, using their captured sequence numbers through bounded batches with progress and cancellation.
+- **Added:** **Receive and delete** remains the default for queues and subscriptions. Choose **Peek lock** to hold a message for the current viewer session and complete, abandon, dead-letter, or renew its lock while it is valid.
+- **Added:** A live countdown shows the remaining lock time, and the matching peeked row shows **Locked by this viewer**. On expiry, the received message stays visible, settlement and lock-renewal controls disappear, and the peeked list refreshes automatically. Settlement, release, and expiry clear the row marker.
+- **Added:** Windows and Linux Desktop support multiple instances by default. Each instance starts its own backend on an available loopback port and uses a separate browser session. Set `"instanceMode": "single"` in `desktop-settings.json` beside the executable to bring the existing window forward on subsequent launches.
+- **Added:** Bulk Drop and Republish can target either the entire dead-letter queue or only the messages currently loaded in the viewer. Loaded operations use the captured broker sequence numbers across bounded batches and retain progress and cancellation behavior.
 - **Changed:** Viewer-state API responses now group selected-entity data under a nullable `selectedEntity` object while keeping connection metadata, available entities, and send-result feedback at the top level.
 - **Fixed:** Dead-letter searches now scan up to 1,000 messages and attempt to release unrelated locks when the operation ends or is cancelled. Bulk and legacy ID operations handle messages with duplicate IDs separately and report partial results. If republish sends a copy but cannot confirm removal of the original, it reports the uncertainty and stops without resending.
 
