@@ -55,22 +55,27 @@ export interface ReceivedMessageDto {
 	body: string;
 	properties: ReceivedMessagePropertiesDto;
 	applicationProperties: Record<string, ReceivedMessageApplicationPropertyDto> | null;
+	lockedUntilUtc?: string | null;
+}
+
+export interface SelectedEntityView {
+	entityName: string;
+	topicName: string | null;
+	requiresSession: boolean;
+	messages: ReceivedMessageDto[];
+	hasMoreMessages: boolean;
+	displayedMessage: ReceivedMessageDto | null;
+	receiveSessionId: string | null;
+	totalMessageCount: number | null;
 }
 
 export interface ViewerState {
 	serviceBusHostName: string;
-	entityName: string | null;
-	topicName: string | null;
-	requiresSession: boolean;
 	isManagementApiAvailable: boolean;
 	availableEntities: AvailableEntityDto[];
-	messages: ReceivedMessageDto[];
-	hasMoreMessages: boolean;
-	displayedMessage: ReceivedMessageDto | null;
 	sendResultMessage: string | null;
-	receiveSessionId: string | null;
-	totalMessageCount: number | null;
 	usesDevelopmentEmulator: boolean;
+	selectedEntity: SelectedEntityView | null;
 }
 
 export interface SessionStateDto {
@@ -95,9 +100,14 @@ export interface UpdatePeekMessageCountRequestDto {
 	peekMessageCount: number;
 }
 
+export type MessageReceiveMode = 'receiveAndDelete' | 'peekLock';
+
 export interface ReceiveRequestDto {
 	receiveSessionId: string | null;
+	receiveMode?: MessageReceiveMode;
 }
+
+export type SettleAction = 'complete' | 'abandon' | 'deadLetter';
 
 export type ApplicationPropertyType =
 	| 'String'
@@ -243,6 +253,7 @@ export interface RepublishDeadLetterRequestDto {
 	strategy: RepublishMessageIdStrategy;
 	manualMessageId: string | null;
 	maxCount?: number | null;
+	sequenceNumbers?: string[] | null;
 }
 
 export interface RepublishDeadLetterResponseDto {
@@ -256,6 +267,7 @@ export interface DropDeadLettersRequestDto {
 	messageId: string | null;
 	sequenceNumber?: string | null;
 	maxCount?: number | null;
+	sequenceNumbers?: string[] | null;
 }
 
 export interface DropDeadLettersResponseDto {

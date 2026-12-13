@@ -1,5 +1,16 @@
 # Service Bus Viewer Version History
 
+## 1.6.0 (2026-12-13)
+
+- **Security:** The viewer issues browser-session tokens and invalidates the previous token after a successful connection. Only viewer API endpoints allocate sessions. Each process admits up to 16 new sessions per minute and holds up to 128 sessions. Idle sessions expire after one hour and their connections are disposed.
+- **Security:** Credentialed CORS is limited to explicitly configured origins in Development and disabled in Production. The viewer also sends `X-Frame-Options: DENY` to prevent framing.
+- **Added:** **Receive and delete** remains the default for queues and subscriptions. Choose **Peek lock** to hold a message for the current viewer session and complete, abandon, dead-letter, or renew its lock while it is valid.
+- **Added:** A live countdown shows the remaining lock time, and the matching peeked row shows **Locked by this viewer**. On expiry, the received message stays visible, settlement and lock-renewal controls disappear, and the peeked list refreshes automatically. Settlement, release, and expiry clear the row marker.
+- **Added:** Windows and Linux Desktop support multiple instances by default. Each instance starts its own backend on an available loopback port and uses a separate browser session. Set `"instanceMode": "single"` in `desktop-settings.json` beside the executable to bring the existing window forward on subsequent launches.
+- **Added:** Bulk Drop and Republish can target either the entire dead-letter queue or only the messages currently loaded in the viewer. Loaded operations use the captured broker sequence numbers across bounded batches and retain progress and cancellation behavior.
+- **Changed:** Viewer-state API responses now group selected-entity data under a nullable `selectedEntity` object while keeping connection metadata, available entities, and send-result feedback at the top level.
+- **Fixed:** Dead-letter searches now scan up to 1,000 messages and attempt to release unrelated locks when the operation ends or is cancelled. Bulk and legacy ID operations handle messages with duplicate IDs separately and report partial results. If republish sends a copy but cannot confirm removal of the original, it reports the uncertainty and stops without resending.
+
 ## 1.3.0 (2026-11-29)
 
 - **Added** **Save as file** to download received, peeked, and dead-letter messages as full JSON, and **Load from file** to replace the send draft with a saved JSON message for review and editing before sending.

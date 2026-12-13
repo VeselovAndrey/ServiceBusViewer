@@ -89,15 +89,16 @@ export function getViewerEntityMeta(viewer: ViewerState): {
   subtitle: string;
   typeLabel: EntityType;
 } {
-  const isSubscription = Boolean(viewer.topicName);
+  const selectedEntity = viewer.selectedEntity;
+  const isSubscription = Boolean(selectedEntity?.topicName);
   const isTopic =
     !isSubscription &&
-    Boolean(viewer.entityName) &&
+    Boolean(selectedEntity?.entityName) &&
     viewer.availableEntities.some(
-      (entity) => entity.type === 'Topic' && entity.name === viewer.entityName,
+      (entity) => entity.type === 'Topic' && entity.name === selectedEntity?.entityName,
     );
 
-  if (!viewer.entityName) {
+  if (!selectedEntity?.entityName) {
     return {
       icon: 'view_headline',
       subtitle:
@@ -109,7 +110,7 @@ export function getViewerEntityMeta(viewer: ViewerState): {
   if (isSubscription) {
     return {
       icon: 'subtitles',
-      subtitle: `Streaming from topic ${viewer.topicName}`,
+      subtitle: `Streaming from topic ${selectedEntity.topicName}`,
       typeLabel: 'Subscription',
     };
   }

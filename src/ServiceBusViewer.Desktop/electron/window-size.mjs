@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -21,9 +22,9 @@ export function clampWindowSize(size, workArea) {
   };
 }
 
-export function createWindowSizeStore(directory) {
+export function createWindowSizeStore(directory, { shared = false } = {}) {
   const file = path.join(directory, 'window-size.json');
-  const temporary = `${file}.tmp`;
+  const temporary = shared ? `${file}.${randomUUID()}.tmp` : `${file}.tmp`;
   let pending;
   let timer;
   return {

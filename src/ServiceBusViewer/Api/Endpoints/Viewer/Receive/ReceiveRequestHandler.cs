@@ -3,23 +3,20 @@ namespace ServiceBusViewer.Api.Endpoints.Viewer.Receive;
 using ServiceBusViewer.Api.Converters;
 using ServiceBusViewer.Api.Models;
 using ServiceBusViewer.Business.Viewer.Contracts;
+using ServiceBusViewer.Business.Viewer.Contracts.Models;
 using ServiceBusViewer.Infrastructure.ClientSession;
 
 internal static class ReceiveRequestHandler
 {
 	public static async Task<IResult> HandleAsync(HttpContext context, ReceiveRequest request, IViewerMessageService service, CancellationToken cancellationToken)
 	{
-		Dictionary<string, string[]> errors = [];
-		if (!ReceiveRequestValidator.Validate(request, out IReadOnlyDictionary<string, string[]>? receiveErrors) && receiveErrors is not null) {
-			foreach (KeyValuePair<string, string[]> kv in receiveErrors)
-				errors[kv.Key] = kv.Value;
-		}
-
-		if (errors.Count > 0)
-			return Results.ValidationProblem(errors, statusCode: StatusCodes.Status400BadRequest, title: "Validation failed");
-
-		ServiceBusViewer.Business.Viewer.Contracts.ViewerState result = await service.ReceiveAsync(context.GetClientSessionState(), request.ReceiveSessionId, cancellationToken);
-
+		MessageReceiveMode receiveMode = request.ReceiveMode switch {
+			null or ReceiveMode.ReceiveAndDelete => MessageReceiveMode.ReceiveAndDelete,
+			ReceiveMode.PeekLock => MessageReceiveMode.PeekLock,
+			_ => throw new ArgumentOutOfRangeException(nameof(request), "Unsupported receive mode.")
+		};
+		ServiceBusViewer.Business.Viewer.Contracts.ViewerState result = await service.ReceiveAsync(
+			context.GetClientSessionState(), request.ReceiveSessionId, receiveMode, cancellationToken);
 		return TypedResults.Ok(ToReceiveResponse(result));
 	}
 
@@ -29,17 +26,10 @@ internal static class ReceiveRequestHandler
 
 		return new ReceiveResponse(
 			response.ServiceBusHostName,
-			response.EntityName,
-			response.TopicName,
-			response.RequiresSession,
 			response.IsManagementApiAvailable,
 			response.AvailableEntities,
-			response.Messages,
-			response.HasMoreMessages,
-			response.DisplayedMessage,
 			response.SendResultMessage,
-			response.ReceiveSessionId,
-			response.TotalMessageCount,
-			response.UsesDevelopmentEmulator);
+			response.UsesDevelopmentEmulator,
+			response.SelectedEntity);
 	}
 }

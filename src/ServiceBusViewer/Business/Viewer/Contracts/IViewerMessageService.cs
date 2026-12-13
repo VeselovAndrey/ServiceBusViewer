@@ -1,5 +1,6 @@
 namespace ServiceBusViewer.Business.Viewer.Contracts;
 
+using ServiceBusViewer.Business.Viewer.Contracts.Models;
 using ServiceBusViewer.Business.Viewer.Contracts.ServiceBus;
 using ServiceBusViewer.Business.Viewer.Dependencies;
 
@@ -50,12 +51,42 @@ public interface IViewerMessageService
 	/// <returns>The outcome summary of the drop operation.</returns>
 	Task<DeadLetterOperationResult> DropDeadLetterMessagesAsync(IViewerSessionState session, string? messageId, long? sequenceNumber, int? maxMessages, CancellationToken cancellationToken);
 
+	/// <summary>Republishes an explicitly selected set of dead-lettered messages to the original entity.</summary>
+	/// <param name="session">The viewer session state to use.</param>
+	/// <param name="sequenceNumbers">Exact broker sequence numbers captured from the currently loaded dead-letter message list.</param>
+	/// <param name="strategy">Message id strategy available for a bulk republish.</param>
+	/// <param name="cancellationToken">Optional <seealso cref="CancellationToken"/> to propagate notifications that the operation should be cancelled.</param>
+	/// <returns>The outcome summary for the explicitly selected messages.</returns>
+	Task<DeadLetterOperationResult> RepublishDeadLetterMessagesAsync(IViewerSessionState session, IReadOnlyCollection<long> sequenceNumbers, RepublishMessageIdStrategy strategy, CancellationToken cancellationToken);
+
+	/// <summary>Permanently deletes an explicitly selected set of dead-lettered messages without re-delivering them.</summary>
+	/// <param name="session">The viewer session state to use.</param>
+	/// <param name="sequenceNumbers">Exact broker sequence numbers captured from the currently loaded dead-letter message list.</param>
+	/// <param name="cancellationToken">Optional <seealso cref="CancellationToken"/> to propagate notifications that the operation should be cancelled.</param>
+	/// <returns>The outcome summary for the explicitly selected messages.</returns>
+	Task<DeadLetterOperationResult> DropDeadLetterMessagesAsync(IViewerSessionState session, IReadOnlyCollection<long> sequenceNumbers, CancellationToken cancellationToken);
+
 	/// <summary>Receives the next message from the currently selected entity.</summary>
 	/// <param name="session">The viewer session state to update.</param>
 	/// <param name="sessionId">Optional Service Bus session identifier used when the selected entity is session-enabled.</param>
 	/// <param name="cancellationToken">Optional <seealso cref="CancellationToken"/> to propagate notifications that the operation should be cancelled.</param>
 	/// <returns>TThe viewer state after attempting to receive a message.</returns>
-	Task<ViewerState> ReceiveAsync(IViewerSessionState session, string? sessionId, CancellationToken cancellationToken);
+	Task<ViewerState> ReceiveAsync(IViewerSessionState session, string? sessionId, MessageReceiveMode receiveMode, CancellationToken cancellationToken);
+
+	/// <summary>Settles the displayed peek-locked message and clears it from the viewer.</summary>
+	/// <param name="session">The viewer session holding the displayed message.</param>
+	/// <param name="settlement">The disposition to apply to the message.</param>
+	/// <param name="cancellationToken">The token that cancels the operation.</param>
+	/// <returns>The viewer state after successful settlement.</returns>
+	Task<ViewerState> SettleAsync(IViewerSessionState session, MessageSettlement settlement, CancellationToken cancellationToken);
+
+	/// <summary>Renews the lock on the displayed message and returns the updated viewer state.</summary>
+	/// <param name="session">The viewer session holding the displayed message.</param>
+	/// <param name="cancellationToken">The token that cancels the operation.</param>
+	/// <returns>The viewer state with the renewed broker expiration.</returns>
+	/// <exception cref="ViewerNotConnectedException">The viewer session has no active connection.</exception>
+	/// <exception cref="InvalidOperationException">The displayed message has no valid lock.</exception>
+	Task<ViewerState> RenewLockAsync(IViewerSessionState session, CancellationToken cancellationToken);
 
 	/// <summary>Removes the last received message from the session so a restored client session does not redisplay it.</summary>
 	/// <param name="session">The viewer session state to update.</param>

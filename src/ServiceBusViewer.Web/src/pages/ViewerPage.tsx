@@ -7,9 +7,10 @@ import { JsonMessageBody } from '../components/common/JsonMessageBody';
 import { SaveMessageButton } from '../components/common/SaveMessageButton';
 import { EntitySidebar } from '../components/entities/EntitySidebar';
 import { AppLayout } from '../components/layout/AppLayout';
-import { DropAllConfirmPrompt, DropSingleConfirmPrompt } from '../components/viewer/DropPrompts';
-import { RepublishAllConfirmPrompt, RepublishManualIdPrompt } from '../components/viewer/RepublishPrompts';
+import { DropConfirmPrompt, DropSingleConfirmPrompt } from '../components/viewer/DropPrompts';
+import { PromptDialogShell, RepublishConfirmPrompt, RepublishManualIdPrompt } from '../components/viewer/RepublishPrompts';
 import {
+	ActionDropdownMenu,
 	RepublishStrategyMenu,
 	republishStrategyOptions,
 } from '../components/viewer/RepublishStrategyMenu';
@@ -40,18 +41,76 @@ import { useAppState } from '../state/AppStateContext';
 import type {
 	DropDeadLettersResponseDto,
 	EntityIdDto,
+	MessageReceiveMode,
 	ReceivedMessageApplicationPropertyDto,
 	RepublishDeadLetterRequestDto,
 	RepublishDeadLetterResponseDto,
 	RepublishMessageIdStrategy,
 	SendMessageRequestDto,
+	SettleAction,
 	ViewerState,
 } from '../types/serviceBus';
 
-type ViewerAction = 'clear-displayed-message' | 'disconnect' | 'drop' | 'receive' | 'refresh' | 'republish' | 'send' | 'peek-count';
+type ViewerAction = 'clear-displayed-message' | 'disconnect' | 'drop' | 'receive' | 'refresh' | 'republish' | 'send' | 'settle' | 'renew-lock' | 'peek-count';
+const settlementActions: ReadonlyArray<{ action: SettleAction; label: string; colorClassName: string }> = [
+	{
+		action: 'complete',
+		label: 'Complete',
+		colorClassName: 'border-slate-200 bg-white text-slate-700 enabled:hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:enabled:hover:bg-slate-800',
+	},
+	{
+		action: 'abandon',
+		label: 'Abandon',
+		colorClassName: 'border-amber-200 bg-amber-50 text-amber-900 enabled:hover:bg-amber-100 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300 dark:enabled:hover:bg-amber-950/70',
+	},
+	{
+		action: 'deadLetter',
+		label: 'Dead-letter',
+		colorClassName: 'border-red-200 bg-red-50 text-red-800 enabled:hover:bg-red-100 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300 dark:enabled:hover:bg-red-950/70',
+	},
+];
+
+function SettlementButtons({
+	disabled,
+	onRefreshLock,
+	onSettle,
+}: {
+	disabled: boolean;
+	onRefreshLock?: () => void;
+	onSettle: (action: SettleAction) => void;
+}) {
+	const buttonClassName = 'inline-flex h-8 items-center rounded-lg border px-2.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 disabled:cursor-not-allowed disabled:opacity-50';
+
+	return settlementActions.map(({ action, label, colorClassName }) => (
+		<Fragment key={action}>
+			<button
+				type="button"
+				disabled={disabled}
+				className={cx(buttonClassName, colorClassName)}
+				onClick={() => onSettle(action)}
+			>
+				{label}
+			</button>
+			{action === 'complete' && onRefreshLock && (
+				<button
+					type="button"
+					disabled={disabled}
+					className={cx(buttonClassName, colorClassName)}
+					onClick={onRefreshLock}
+				>
+					Refresh lock
+				</button>
+			)}
+		</Fragment>
+	));
+}
+
+type RepublishTargetScope = 'all' | 'loaded';
 
 // Number of dead-letter messages each bounded bulk step processes per request (decided in Task 25-01).
 const BULK_STEP_SIZE = 100;
+
+const yieldToBrowser = () => new Promise<void>((resolve) => window.setTimeout(resolve, 0));
 
 const MESSAGE_ROW_BASE_CLASS = 'align-top transition hover:bg-slate-50 dark:hover:bg-slate-950/40';
 
@@ -59,6 +118,16 @@ interface BulkOperationProgress {
 	operation: 'drop' | 'republish';
 	processed: number;
 	failed: number;
+	totalTargets?: number;
+}
+
+interface DropConfirmation {
+	sequenceNumbers: string[] | null;
+}
+
+interface RepublishConfirmation {
+	strategy: RepublishMessageIdStrategy;
+	sequenceNumbers: string[] | null;
 }
 
 function buildSendResultMessage(request: SendMessageRequestDto) {
@@ -102,6 +171,51 @@ export function ViewerPage() {
 	const selectionRequestRef = useRef(0);
 	const initialRefreshRequestRef = useRef(0);
 	const currentViewer = viewer;
+	const selectedEntity = currentViewer?.selectedEntity;
+	const displayedMessage = selectedEntity?.displayedMessage;
+	const lockExpiration = Date.parse(displayedMessage?.lockedUntilUtc ?? '');
+	const [observedLock, setObservedLock] = useState<{ expiration: number; seconds: number } | null>(null);
+	const lockSeconds = observedLock?.expiration === lockExpiration ? observedLock.seconds : null;
+	const canSettleDisplayedMessage = lockSeconds !== null && lockSeconds > 0;
+	const displayedLockExpired = lockSeconds === 0;
+	const lockCountdown = lockSeconds === null
+		? null
+		: [Math.floor(lockSeconds / 60), lockSeconds % 60].map((value) => String(value).padStart(2, '0')).join(':');
+	const [receiveWarningLock, setReceiveWarningLock] = useState<{ expiration: number } | null>(null);
+	const lockNotice = displayedLockExpired
+		? 'Message lock expired.'
+		: receiveWarningLock?.expiration === lockExpiration
+			? 'Settle the locked message before receiving another one.'
+			: null;
+
+	useEffect(() => {
+		if (receiveWarningLock === null) {
+			return;
+		}
+
+		const timeout = window.setTimeout(() => setReceiveWarningLock(null), 30_000);
+		return () => window.clearTimeout(timeout);
+	}, [receiveWarningLock]);
+
+	useEffect(() => {
+		if (!Number.isFinite(lockExpiration)) {
+			return;
+		}
+
+		let timer: number;
+		const updateCountdown = () => {
+			const remaining = Math.max(0, lockExpiration - Date.now());
+			const seconds = Math.ceil(remaining / 1_000);
+			setObservedLock({ expiration: lockExpiration, seconds });
+
+			if (seconds > 0) {
+				timer = window.setTimeout(updateCountdown, remaining - (seconds - 1) * 1_000);
+			}
+		};
+
+		timer = window.setTimeout(updateCountdown, 0);
+		return () => window.clearTimeout(timer);
+	}, [lockExpiration]);
 	// Pending count per action: every in-flight operation is tracked independently, so a shorter
 	// action finishing (e.g. a Refresh) can never clear the busy state of a longer one that is still
 	// running (e.g. a bulk drop/republish). Counts stay balanced when the same action type overlaps.
@@ -133,8 +247,16 @@ export function ViewerPage() {
 	const [errorMessages, setErrorMessages] = useState<string[]>([]);
 	const [sendErrorMessages, setSendErrorMessages] = useState<string[]>([]);
 	const [selectionKey, setSelectionKey] = useState<string | null>(null);
+	const [pendingEntitySwitch, setPendingEntitySwitch] = useState<EntityIdDto | null>(null);
+	const entitySwitchRef = useRef<EntityIdDto | null>(null);
 	const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
-	const [receiveSessionId, setReceiveSessionId] = useState(viewer?.receiveSessionId ?? '');
+	const [receiveMode, setReceiveMode] = useStoredChoice<MessageReceiveMode>(
+		'receiveMode',
+		'receiveAndDelete',
+		['receiveAndDelete', 'peekLock'],
+		'sessionStorage',
+	);
+	const [receiveSessionId, setReceiveSessionId] = useState(selectedEntity?.receiveSessionId ?? '');
 	const [deadLetterMode, setDeadLetterMode] = useState(false);
 	const [deadLetterViewer, setDeadLetterViewer] = useState<ViewerState | null>(null);
 	const [isInitialActiveRefreshPending, setIsInitialActiveRefreshPending] = useState(true);
@@ -157,9 +279,13 @@ export function ViewerPage() {
 	const [dropOutcome, setDropOutcome] = useState<DropDeadLettersResponseDto | null>(null);
 	const [dropCancelled, setDropCancelled] = useState(false);
 	const [dropErrorMessages, setDropErrorMessages] = useState<string[]>([]);
-	const [dropConfirmOpen, setDropConfirmOpen] = useState(false);
-	const [republishAllConfirmStrategy, setRepublishAllConfirmStrategy] =
-		useState<RepublishMessageIdStrategy | null>(null);
+	const [dropConfirmation, setDropConfirmation] = useState<DropConfirmation | null>(null);
+	const [republishConfirmation, setRepublishConfirmation] = useState<RepublishConfirmation | null>(null);
+	const [republishTargetScope, setRepublishTargetScope] = useStoredChoice<RepublishTargetScope>(
+		'republishTargetScope',
+		'all',
+		['all', 'loaded'],
+	);
 	const [dropSingleTarget, setDropSingleTarget] = useState<{
 		messageId: string | null;
 		sequenceNumber: string;
@@ -233,8 +359,8 @@ export function ViewerPage() {
 	}, [getConnectionGeneration, sessionState?.isConnected, setViewerState]);
 
 	useEffect(() => {
-		setReceiveSessionId(viewer?.receiveSessionId ?? '');
-	}, [viewer?.receiveSessionId]);
+		setReceiveSessionId(selectedEntity?.receiveSessionId ?? '');
+	}, [selectedEntity?.receiveSessionId]);
 
 	const sendResultMessage = viewer?.sendResultMessage ?? null;
 
@@ -266,8 +392,8 @@ export function ViewerPage() {
 			return;
 		}
 
-		const detailsType = currentViewer?.topicName ? 'Topic' : 'Queue';
-		const detailsName = currentViewer?.topicName ?? currentViewer?.entityName;
+		const detailsType = selectedEntity?.topicName ? 'Topic' : 'Queue';
+		const detailsName = selectedEntity?.topicName ?? selectedEntity?.entityName;
 		if (!detailsName) {
 			return;
 		}
@@ -295,7 +421,7 @@ export function ViewerPage() {
 		return () => {
 			isDisposed = true;
 		};
-	}, [deadLetterMode, currentViewer?.topicName, currentViewer?.entityName]);
+	}, [deadLetterMode, selectedEntity?.topicName, selectedEntity?.entityName]);
 
 	const syncViewer = useCallback(
 		(nextViewer: ViewerState, connectionGeneration: number) => {
@@ -334,12 +460,48 @@ export function ViewerPage() {
 		[startAction, finishAction],
 	);
 
+	const refreshedExpiredLockRef = useRef<string | null>(null);
+	const expiredLockKey = displayedLockExpired && displayedMessage && selectedEntity
+		? JSON.stringify([
+			getConnectionGeneration(),
+			selectedEntity.topicName,
+			selectedEntity.entityName,
+			displayedMessage.properties.sequenceNumber,
+			lockExpiration,
+		])
+		: null;
+
+	useEffect(() => {
+		if (!expiredLockKey) {
+			refreshedExpiredLockRef.current = null;
+			return;
+		}
+
+		if (anyActionPending || selectionKey !== null || refreshedExpiredLockRef.current === expiredLockKey) {
+			return;
+		}
+
+		refreshedExpiredLockRef.current = expiredLockKey;
+		const connectionGeneration = getConnectionGeneration();
+		const selectionRequest = selectionRequestRef.current;
+		void runAction('refresh', async () => {
+			const nextViewer = await serviceBusApi.refreshViewer();
+			if (selectionRequest === selectionRequestRef.current) {
+				syncViewer(nextViewer, connectionGeneration);
+			}
+		});
+	}, [anyActionPending, expiredLockKey, getConnectionGeneration, runAction, selectionKey, syncViewer]);
+
+	const lockedSequenceNumber = !deadLetterMode && canSettleDisplayedMessage
+		? displayedMessage?.properties.sequenceNumber
+		: undefined;
+
 	const activeMessagePropertyRows = useMemo(() => {
-		if (!currentViewer?.displayedMessage) {
+		if (!displayedMessage) {
 			return [];
 		}
 
-		const properties = currentViewer.displayedMessage.properties;
+		const properties = displayedMessage.properties;
 		return [
 			['Content Type', formatNullable(properties.contentType, 'not set')],
 			['Time To Live', formatNullable(properties.timeToLive)],
@@ -349,7 +511,7 @@ export function ViewerPage() {
 			['To', formatNullable(properties.to)],
 			['Reply To', formatNullable(properties.replyTo)]
 		];
-	}, [currentViewer?.displayedMessage]);
+	}, [displayedMessage]);
 
 	const activeMessageSource = deadLetterMode
 		? deadLetterViewer
@@ -369,7 +531,7 @@ export function ViewerPage() {
 
 	// Preserve each message's original load index so row keys stay stable across filters and sorting.
 	const stateFilteredRows = useMemo(() =>
-		(activeMessageSource?.messages ?? [])
+		(activeMessageSource?.selectedEntity?.messages ?? [])
 			.map((message, loadIndex) => ({ loadIndex, message }))
 			.filter(({ message }) => effectiveStateFilter === 'all' || message.properties.state === effectiveStateFilter),
 	[activeMessageSource, effectiveStateFilter]);
@@ -390,20 +552,21 @@ export function ViewerPage() {
 		return <Navigate replace to="/connect" />;
 	}
 	const activeMessages = stateFilteredRows.map(({ message }) => message);
+	const loadedDeadLetterCount = deadLetterViewer?.selectedEntity?.messages.length ?? 0;
 	// Drop/republish buttons stay disabled while any operation runs, including the row-removal
 	// animation window after a single republish succeeds (its pending actions are cleared by then).
 	const deadLetterOperationInProgress =
 		selectionKey !== null || anyActionPending || removingSequenceNumbers.size > 0;
 	// With management access, the total count comes from runtime properties, so no full read is needed; it covers the live list and the dead-letter list alike.
-	const totalMessageCount = activeMessageSource?.totalMessageCount ?? null;
+	const totalMessageCount = activeMessageSource?.selectedEntity?.totalMessageCount ?? null;
 	const loadingMessage = isTopic ? 'Loading scheduled messages...' : 'Loading active messages...';
 	const peekedMessageSummary = isInitialActiveRefreshPending && !deadLetterMode
 		? loadingMessage
 		: effectiveStateFilter !== 'all'
 			? `${activeMessages.length} matching loaded messages`
-			: totalMessageCount !== null && activeMessageSource?.hasMoreMessages
+			: totalMessageCount !== null && activeMessageSource?.selectedEntity?.hasMoreMessages
 				? `Showing first ${activeMessages.length} of ${totalMessageCount}${deadLetterMode ? ' dead-lettered' : ''}`
-				: buildPeekedMessageSummary(activeMessages, activeMessageSource?.hasMoreMessages ?? false);
+				: buildPeekedMessageSummary(activeMessages, activeMessageSource?.selectedEntity?.hasMoreMessages ?? false);
 	const showScheduledEnqueue = activeMessages.some((message) =>
 		Boolean(message.properties.scheduledEnqueueTime),
 	);
@@ -425,11 +588,7 @@ export function ViewerPage() {
 		});
 	};
 
-	const handleSelectEntity = async (entity: EntityIdDto) => {
-		if (bulkOperationLockRef.current) {
-			return;
-		}
-
+	const selectEntity = async (entity: EntityIdDto) => {
 		const requestId = ++selectionRequestRef.current;
 		const connectionGeneration = getConnectionGeneration();
 		const nextSelectionKey = getEntityKey(entity);
@@ -448,15 +607,15 @@ export function ViewerPage() {
 
 			setExpandedRows(new Set());
 			setMessageSort(null);
-			setReceiveSessionId(nextViewer.receiveSessionId ?? '');
+			setReceiveSessionId(nextViewer.selectedEntity?.receiveSessionId ?? '');
 			setDeadLetterMode(false);
 			setDeadLetterViewer(null);
 			setRepublishPrompt(null);
-			setRepublishAllConfirmStrategy(null);
+			setRepublishConfirmation(null);
 			setRepublishOutcome(null);
 			setRepublishCancelled(false);
 			setRepublishErrorMessages([]);
-			setDropConfirmOpen(false);
+			setDropConfirmation(null);
 			setDropSingleTarget(null);
 			setDropOutcome(null);
 			setDropCancelled(false);
@@ -477,6 +636,34 @@ export function ViewerPage() {
 		}
 	};
 
+	const handleSelectEntity = async (entity: EntityIdDto) => {
+		if (bulkOperationLockRef.current || isActionPending('receive') || isActionPending('settle') || isActionPending('renew-lock')) {
+			return;
+		}
+
+		if (lockExpiration > Date.now()) {
+			if (
+				entity.name === selectedEntity?.entityName &&
+				entity.topicName === selectedEntity.topicName &&
+				entity.type === entityMeta.typeLabel
+			) {
+				return;
+			}
+
+			setErrorMessages([]);
+			entitySwitchRef.current = entity;
+			setPendingEntitySwitch(entity);
+			return;
+		}
+
+		await selectEntity(entity);
+	};
+
+	const cancelEntitySwitch = () => {
+		entitySwitchRef.current = null;
+		setPendingEntitySwitch(null);
+	};
+
 	const handleRefresh = async () => {
 		setBulkSuccessMessage(null);
 		await runAction('refresh', async () => {
@@ -493,7 +680,7 @@ export function ViewerPage() {
 				return;
 			}
 
-			setReceiveSessionId(nextViewer.receiveSessionId ?? '');
+			setReceiveSessionId(nextViewer.selectedEntity?.receiveSessionId ?? '');
 			setExpandedRows(new Set());
 			setMessageSort(null);
 		});
@@ -542,10 +729,17 @@ export function ViewerPage() {
 	};
 
 	const handleReceive = async () => {
+		if (lockExpiration > Date.now()) {
+			setReceiveWarningLock({ expiration: lockExpiration });
+			return;
+		}
+
+		setReceiveWarningLock(null);
 		await runAction('receive', async () => {
 			const connectionGeneration = getConnectionGeneration();
 			const nextViewer = await serviceBusApi.receive({
-				receiveSessionId: currentViewer?.requiresSession ? receiveSessionId : null,
+				receiveSessionId: selectedEntity?.requiresSession ? receiveSessionId : null,
+				receiveMode,
 			});
 			if (!syncViewer(nextViewer, connectionGeneration)) {
 				return;
@@ -554,14 +748,58 @@ export function ViewerPage() {
 			// A newly received message must be visible even when the block is collapsed. Only an
 			// actually completed receive re-expands; session restores, refetches, and redisplays of
 			// the already displayed message never override a user-initiated collapse.
-			if (nextViewer.displayedMessage !== null) {
+			if (nextViewer.selectedEntity?.displayedMessage) {
 				setIsReceivedMessageOpen(true);
 			}
 
-			setReceiveSessionId(nextViewer.receiveSessionId ?? '');
+			setReceiveSessionId(nextViewer.selectedEntity?.receiveSessionId ?? '');
 			setExpandedRows(new Set());
 			setMessageSort(null);
 		});
+	};
+
+	const handleSettle = async (action: SettleAction) => {
+		setReceiveWarningLock(null);
+		if (selectionKey !== null || anyActionPending || !(lockExpiration > Date.now())) {
+			return false;
+		}
+
+		return runAction('settle', async () => {
+			const connectionGeneration = getConnectionGeneration();
+			const nextViewer = await serviceBusApi.settle(action);
+			if (syncViewer(nextViewer, connectionGeneration)) {
+				setExpandedRows(new Set());
+				setMessageSort(null);
+			}
+		});
+	};
+
+	const handleRenewLock = async () => {
+		if (selectionKey !== null || anyActionPending || !(lockExpiration > Date.now())) {
+			return;
+		}
+
+		await runAction('renew-lock', async () => {
+			const connectionGeneration = getConnectionGeneration();
+			const nextViewer = await serviceBusApi.renewLock();
+			if (syncViewer(nextViewer, connectionGeneration)) {
+				setReceiveWarningLock(null);
+			}
+		});
+	};
+
+	const finishEntitySwitch = async (target: EntityIdDto, action: SettleAction) => {
+		const connectionGeneration = getConnectionGeneration();
+		if (!await handleSettle(action)) {
+			return;
+		}
+
+		if (entitySwitchRef.current !== target || connectionGeneration !== getConnectionGeneration()) {
+			return;
+		}
+
+		cancelEntitySwitch();
+		await selectEntity(target);
 	};
 
 	const handleClearDisplayedMessage = async () => {
@@ -595,7 +833,7 @@ export function ViewerPage() {
 					return;
 				}
 
-				setReceiveSessionId(nextViewer.receiveSessionId ?? '');
+				setReceiveSessionId(nextViewer.selectedEntity?.receiveSessionId ?? '');
 				setExpandedRows(new Set());
 				setMessageSort(null);
 				setViewerState(
@@ -619,6 +857,7 @@ export function ViewerPage() {
 	};
 
 	const runRepublish = async (request: RepublishDeadLetterRequestDto, isBulk: boolean) => {
+		const selectedSequenceNumbers = request.sequenceNumbers == null ? null : [...request.sequenceNumbers];
 		const connectionGeneration = getConnectionGeneration();
 		startAction('republish');
 		setRepublishOutcome(null);
@@ -632,7 +871,12 @@ export function ViewerPage() {
 		const bulkAbortController = isBulk ? new AbortController() : null;
 		if (isBulk) {
 			setBulkOperationLock(true);
-			setBulkProgress({ operation: 'republish', processed: 0, failed: 0 });
+			setBulkProgress({
+				operation: 'republish',
+				processed: 0,
+				failed: 0,
+				...(selectedSequenceNumbers !== null ? { totalTargets: selectedSequenceNumbers.length } : {}),
+			});
 			bulkAbortControllerRef.current = bulkAbortController;
 		}
 
@@ -641,29 +885,40 @@ export function ViewerPage() {
 		let detail: string | null = null;
 		let allStepsSucceeded = true;
 		let cancelled = false;
-		// The bulk run scope is the dead-letter count known when the run starts: the run republishes at
-		// most that many messages, so copies re-dead-lettered by the run itself (behind a slow
-		// connection) or messages added to the queue afterwards are left in the dead-letter queue
-		// instead of looping the run. An unknown count (null, e.g. the emulator) keeps the former
-		// termination; the drop operation intentionally stays unbounded.
-		const bulkRunScope = isBulk ? (deadLetterViewer?.totalMessageCount ?? null) : null;
+		// All-message republish is scoped to the known queue count so new or re-dead-lettered copies
+		// are not picked up by later steps. Loaded republish instead uses the frozen sequence set size.
+		const bulkRunScope = isBulk
+			? selectedSequenceNumbers !== null
+				? selectedSequenceNumbers.length
+				: deadLetterViewer?.selectedEntity?.totalMessageCount ?? null
+			: null;
+		let selectedSequenceOffset = 0;
 
 		try {
-			// A bulk republish runs as a sequence of bounded requests; the loop stops when the run scope
-			// is exhausted, when a step processes zero messages, when a step fails (its messages remain
-			// in the dead-letter queue, so further retries cannot make progress and may resend ambiguous
-			// copies), or when the user cancels. Single-message republish stays one unbounded request.
+			// Bulk republish stops at the run limit, an empty step, a failed step, or cancellation.
+			// Stopping on failure prevents a later step from resending a copy with uncertain settlement.
 			while (true) {
 				const runScopeRemaining =
-					isBulk && bulkRunScope !== null ? bulkRunScope - totalAffected - totalFailed : null;
+					isBulk && bulkRunScope !== null
+						? bulkRunScope - (selectedSequenceNumbers !== null ? selectedSequenceOffset : totalAffected + totalFailed)
+						: null;
 				if (runScopeRemaining !== null && runScopeRemaining <= 0) {
+					break;
+				}
+
+				const selectedSequenceBatch = selectedSequenceNumbers === null
+					? null
+					: selectedSequenceNumbers.slice(selectedSequenceOffset, selectedSequenceOffset + BULK_STEP_SIZE);
+				if (selectedSequenceBatch !== null && selectedSequenceBatch.length === 0) {
 					break;
 				}
 
 				let step: RepublishDeadLetterResponseDto;
 				try {
 					step = await serviceBusApi.republishDeadLetter(
-						isBulk
+						selectedSequenceBatch !== null
+							? { ...request, sequenceNumbers: selectedSequenceBatch }
+							: isBulk
 							? {
 								...request,
 								maxCount:
@@ -685,6 +940,9 @@ export function ViewerPage() {
 				}
 				totalAffected += step.affectedCount;
 				totalFailed += step.failedCount;
+				if (selectedSequenceBatch !== null) {
+					selectedSequenceOffset += selectedSequenceBatch.length;
+				}
 				allStepsSucceeded = allStepsSucceeded && step.succeeded;
 				detail = step.detail ?? detail;
 
@@ -692,7 +950,12 @@ export function ViewerPage() {
 					break;
 				}
 
-				setBulkProgress({ operation: 'republish', processed: totalAffected + totalFailed, failed: totalFailed });
+				setBulkProgress({
+					operation: 'republish',
+					processed: totalAffected + totalFailed,
+					failed: totalFailed,
+					...(selectedSequenceNumbers !== null ? { totalTargets: selectedSequenceNumbers.length } : {}),
+				});
 
 				if (bulkCancelRequestedRef.current) {
 					cancelled = true;
@@ -708,6 +971,14 @@ export function ViewerPage() {
 				if (!step.succeeded) {
 					break;
 				}
+
+				if (selectedSequenceNumbers !== null && selectedSequenceOffset < selectedSequenceNumbers.length) {
+					await yieldToBrowser();
+					if (bulkCancelRequestedRef.current) {
+						cancelled = true;
+						break;
+					}
+				}
 			}
 
 			const republishSucceeded = !cancelled && allStepsSucceeded;
@@ -720,7 +991,11 @@ export function ViewerPage() {
 			}
 
 			if (isBulk && republishSucceeded) {
-				setBulkSuccessMessage('All dead-lettered messages republished.');
+				setBulkSuccessMessage(
+					selectedSequenceNumbers === null
+						? 'All dead-lettered messages republished.'
+						: `${selectedSequenceNumbers.length} loaded dead-lettered message${selectedSequenceNumbers.length === 1 ? '' : 's'} republished.`,
+				);
 			} else {
 				setRepublishCancelled(cancelled);
 				setRepublishOutcome({
@@ -815,25 +1090,47 @@ export function ViewerPage() {
 		startSingleRepublish(sequenceNumber, messageId, strategy);
 	};
 
-	const handleBulkStrategyPick = (strategy: RepublishMessageIdStrategy) => {
-		setBulkOperationLock(true);
-		setRepublishAllConfirmStrategy(strategy);
+	const handleRepublishScopePick = (scope: RepublishTargetScope) => {
+		setRepublishTargetScope(scope);
 	};
 
-	const handleRepublishAllConfirm = () => {
-		const strategy = republishAllConfirmStrategy;
-		setRepublishAllConfirmStrategy(null);
-
-		if (strategy !== null) {
-			void runRepublish({ messageId: null, strategy, manualMessageId: null }, true);
-		} else {
-			setBulkOperationLock(false);
+	const handleRepublishStrategyPick = (strategy: RepublishMessageIdStrategy) => {
+		const sequenceNumbers = republishTargetScope === 'loaded'
+			? (deadLetterViewer?.selectedEntity?.messages ?? []).map((message) => message.properties.sequenceNumber)
+			: null;
+		if (sequenceNumbers !== null && sequenceNumbers.length === 0) {
+			return;
 		}
+
+		setBulkOperationLock(true);
+		setRepublishConfirmation({ strategy, sequenceNumbers });
 	};
 
-	const handleRepublishAllCancel = () => {
+	const handleRepublishConfirm = () => {
+		const confirmation = republishConfirmation;
+		setRepublishConfirmation(null);
+
+		if (confirmation === null) {
+			setBulkOperationLock(false);
+			return;
+		}
+
+		void runRepublish(
+			confirmation.sequenceNumbers === null
+				? { messageId: null, strategy: confirmation.strategy, manualMessageId: null }
+				: {
+					messageId: null,
+					strategy: confirmation.strategy,
+					manualMessageId: null,
+					sequenceNumbers: confirmation.sequenceNumbers,
+				},
+			true,
+		);
+	};
+
+	const handleRepublishCancel = () => {
 		setBulkOperationLock(false);
-		setRepublishAllConfirmStrategy(null);
+		setRepublishConfirmation(null);
 	};
 
 	const handleRepublishPromptCancel = () => {
@@ -850,7 +1147,12 @@ export function ViewerPage() {
 		startSingleRepublish(prompt.sequenceNumber, prompt.messageId, 'Manual', manualMessageId);
 	};
 
-	const runDrop = async (messageId: string | null, sequenceNumber: string | null = null) => {
+	const runDrop = async (
+		messageId: string | null,
+		sequenceNumber: string | null = null,
+		requestedSequenceNumbers: readonly string[] | null = null,
+	) => {
+		const selectedSequenceNumbers = requestedSequenceNumbers === null ? null : [...requestedSequenceNumbers];
 		// The exact broker sequence number marks a single-message drop, so a null message id no longer
 		// turns a row action into a bulk drop.
 		const isBulk = sequenceNumber === null;
@@ -867,7 +1169,12 @@ export function ViewerPage() {
 		const bulkAbortController = isBulk ? new AbortController() : null;
 		if (isBulk) {
 			setBulkOperationLock(true);
-			setBulkProgress({ operation: 'drop', processed: 0, failed: 0 });
+			setBulkProgress({
+				operation: 'drop',
+				processed: 0,
+				failed: 0,
+				...(selectedSequenceNumbers !== null ? { totalTargets: selectedSequenceNumbers.length } : {}),
+			});
 			bulkAbortControllerRef.current = bulkAbortController;
 		}
 
@@ -876,6 +1183,7 @@ export function ViewerPage() {
 		let detail: string | null = null;
 		let allStepsSucceeded = true;
 		let cancelled = false;
+		let selectedSequenceOffset = 0;
 
 		try {
 			// A bulk drop runs as a sequence of bounded requests; the loop stops when a step processes
@@ -883,10 +1191,19 @@ export function ViewerPage() {
 			// retries cannot make progress), or when the user cancels. Single-message drop stays one
 			// unbounded request.
 			while (true) {
+				const selectedSequenceBatch = selectedSequenceNumbers === null
+					? null
+					: selectedSequenceNumbers.slice(selectedSequenceOffset, selectedSequenceOffset + BULK_STEP_SIZE);
+				if (selectedSequenceBatch !== null && selectedSequenceBatch.length === 0) {
+					break;
+				}
+
 				let step: DropDeadLettersResponseDto;
 				try {
 					step = await serviceBusApi.dropDeadLetters(
-						isBulk
+						selectedSequenceBatch !== null
+							? { messageId: null, sequenceNumbers: selectedSequenceBatch }
+							: isBulk
 							? { messageId: null, sequenceNumber: null, maxCount: BULK_STEP_SIZE }
 							: { messageId, sequenceNumber },
 						bulkAbortController?.signal,
@@ -902,6 +1219,9 @@ export function ViewerPage() {
 				}
 				totalAffected += step.affectedCount;
 				totalFailed += step.failedCount;
+				if (selectedSequenceBatch !== null) {
+					selectedSequenceOffset += selectedSequenceBatch.length;
+				}
 				allStepsSucceeded = allStepsSucceeded && step.succeeded;
 				detail = step.detail ?? detail;
 
@@ -909,7 +1229,12 @@ export function ViewerPage() {
 					break;
 				}
 
-				setBulkProgress({ operation: 'drop', processed: totalAffected + totalFailed, failed: totalFailed });
+				setBulkProgress({
+					operation: 'drop',
+					processed: totalAffected + totalFailed,
+					failed: totalFailed,
+					...(selectedSequenceNumbers !== null ? { totalTargets: selectedSequenceNumbers.length } : {}),
+				});
 
 				if (bulkCancelRequestedRef.current) {
 					cancelled = true;
@@ -925,6 +1250,14 @@ export function ViewerPage() {
 				if (!step.succeeded) {
 					break;
 				}
+
+				if (selectedSequenceNumbers !== null && selectedSequenceOffset < selectedSequenceNumbers.length) {
+					await yieldToBrowser();
+					if (bulkCancelRequestedRef.current) {
+						cancelled = true;
+						break;
+					}
+				}
 			}
 
 			const dropSucceeded = !cancelled && allStepsSucceeded;
@@ -937,7 +1270,11 @@ export function ViewerPage() {
 			}
 
 			if (isBulk && dropSucceeded) {
-				setBulkSuccessMessage('All dead-lettered messages dropped.');
+				setBulkSuccessMessage(
+					selectedSequenceNumbers === null
+						? 'All dead-lettered messages dropped.'
+						: `${selectedSequenceNumbers.length} loaded dead-lettered message${selectedSequenceNumbers.length === 1 ? '' : 's'} dropped.`,
+				);
 			} else {
 				setDropCancelled(cancelled);
 				setDropOutcome({
@@ -1005,11 +1342,12 @@ export function ViewerPage() {
 	// message id) and decrements the displayed total by the single processed message.
 	const removeMessageFromList = (sequenceNumber: string) => {
 		setDeadLetterViewer((current) => {
-			if (!current) {
+			const selectedEntity = current?.selectedEntity;
+			if (!current || !selectedEntity) {
 				return current;
 			}
 
-			const index = current.messages.findIndex(
+			const index = selectedEntity.messages.findIndex(
 				(message) => message.properties.sequenceNumber === sequenceNumber,
 			);
 			if (index === -1) {
@@ -1018,12 +1356,15 @@ export function ViewerPage() {
 
 			return {
 				...current,
-				messages: [
-					...current.messages.slice(0, index),
-					...current.messages.slice(index + 1),
-				],
-				totalMessageCount:
-					current.totalMessageCount !== null ? current.totalMessageCount - 1 : null,
+				selectedEntity: {
+					...selectedEntity,
+					messages: [
+						...selectedEntity.messages.slice(0, index),
+						...selectedEntity.messages.slice(index + 1),
+					],
+					totalMessageCount:
+						selectedEntity.totalMessageCount !== null ? selectedEntity.totalMessageCount - 1 : null,
+				},
 			};
 		});
 	};
@@ -1071,14 +1412,36 @@ export function ViewerPage() {
 		setDropSingleTarget(null);
 	};
 
-	const handleDropAllConfirm = () => {
-		setDropConfirmOpen(false);
-		void runDrop(null);
+	const handleDropConfirm = () => {
+		const confirmation = dropConfirmation;
+		setDropConfirmation(null);
+
+		if (confirmation === null) {
+			setBulkOperationLock(false);
+			return;
+		}
+
+		if (confirmation.sequenceNumbers === null) {
+			void runDrop(null);
+		} else {
+			void runDrop(null, null, confirmation.sequenceNumbers);
+		}
 	};
 
-	const handleDropAllCancel = () => {
+	const handleDropCancel = () => {
 		setBulkOperationLock(false);
-		setDropConfirmOpen(false);
+		setDropConfirmation(null);
+	};
+
+	const handleDropScopePick = (target: 'all' | 'loaded') => {
+		const sequenceNumbers = target === 'loaded'
+			? (deadLetterViewer?.selectedEntity?.messages ?? []).map((message) => message.properties.sequenceNumber)
+			: null;
+		if (sequenceNumbers !== null && sequenceNumbers.length === 0) {
+			return;
+		}
+		setBulkOperationLock(true);
+		setDropConfirmation({ sequenceNumbers });
 	};
 
 	const renderApplicationPropertiesTable = (
@@ -1216,33 +1579,48 @@ export function ViewerPage() {
 				buttonContent={
 					<>
 						<span className="material-icons-round text-sm">upload</span>
-						{isActionPending('republish') ? 'Republishing...' : 'Republish All'}
+						{isActionPending('republish') ? 'Republishing...' : 'Republish'}
 						<span className="material-icons-round text-sm">arrow_drop_down</span>
 					</>
 				}
+				buttonTitle="Republish"
 				disabled={deadLetterOperationInProgress || activeMessages.length === 0}
-				menuTitle="Republish"
+				menuTitle="Republish dead-letter messages"
+				selectionLabel="Republish scope"
+				selectionOptions={[
+					{ value: 'all', label: 'All' },
+					{ value: 'loaded', label: `Loaded (${loadedDeadLetterCount})` },
+				]}
+				selectionValue={republishTargetScope}
+				onSelectionPick={(value) => handleRepublishScopePick(value as RepublishTargetScope)}
 				options={bulkRepublishStrategyOptions}
-				onPick={handleBulkStrategyPick}
+				onPick={handleRepublishStrategyPick}
 			/>
-			<button
-				type="button"
-				className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 shadow-sm transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-rose-900 dark:hover:bg-rose-950/30 dark:hover:text-rose-300"
-				aria-busy={isActionPending('drop')}
-				disabled={
-					deadLetterOperationInProgress ||
-					activeMessages.length === 0
+			<ActionDropdownMenu<'all' | 'loaded'>
+				align="right"
+				ariaBusy={isActionPending('drop')}
+				buttonClassName="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 shadow-sm transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-rose-900 dark:hover:bg-rose-950/30 dark:hover:text-rose-300"
+				buttonContent={
+					<>
+						<span className="material-icons-round inline-block rotate-180 text-sm">upload</span>
+						{isActionPending('drop') ? 'Dropping...' : 'Drop'}
+						<span className="material-icons-round text-sm">arrow_drop_down</span>
+					</>
 				}
-				onClick={() => {
-					setBulkOperationLock(true);
-					setDropConfirmOpen(true);
-				}}
-			>
-				<span className="material-icons-round inline-block rotate-180 text-sm">
-					upload
-				</span>
-				{isActionPending('drop') ? 'Dropping...' : 'Drop All'}
-			</button>
+				buttonTitle="Drop"
+				disabled={deadLetterOperationInProgress || activeMessages.length === 0}
+				menuTitle="Drop dead-letter messages"
+				options={[
+					{ value: 'all', label: 'All', description: 'Drop every message in the dead-letter queue.' },
+					{
+						value: 'loaded',
+						label: `Loaded (${loadedDeadLetterCount})`,
+						description: 'Drop only messages currently loaded in the viewer.',
+						disabled: loadedDeadLetterCount === 0,
+					},
+				]}
+				onPick={handleDropScopePick}
+			/>
 		</>
 	);
 
@@ -1301,7 +1679,7 @@ export function ViewerPage() {
 		<AppLayout
 			applicationVersion={sessionState.applicationVersion}
 			footerStatus={
-				currentViewer?.requiresSession
+				selectedEntity?.requiresSession
 					? 'Session-aware receive enabled'
 					: 'Standard receive mode'
 			}
@@ -1317,7 +1695,7 @@ export function ViewerPage() {
 				tone: 'connected',
 				value: currentViewer?.serviceBusHostName ?? '',
 			}}
-			title={currentViewer?.entityName ?? 'Viewer'}
+			title={selectedEntity?.entityName ?? 'Viewer'}
 		>
 			<div className="flex flex-1 flex-col bg-slate-100 text-slate-800 dark:bg-slate-950 dark:text-slate-100">
 				<div className="flex flex-1 flex-col overflow-hidden lg:flex-row">
@@ -1325,10 +1703,10 @@ export function ViewerPage() {
 						activeSelectionKey={selectionKey}
 						availableEntities={currentViewer?.availableEntities ?? []}
 						displayPropertyLinks={Boolean(currentViewer?.isManagementApiAvailable)}
-						entityName={currentViewer?.entityName ?? null}
+						entityName={selectedEntity?.entityName ?? null}
 						onSelectEntity={handleSelectEntity}
-						selectionDisabled={isEntitySelectionLocked}
-						topicName={currentViewer?.topicName ?? null}
+						selectionDisabled={isEntitySelectionLocked || isActionPending('receive') || isActionPending('settle') || isActionPending('renew-lock')}
+						topicName={selectedEntity?.topicName ?? null}
 					/>
 
 					<main className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -1339,7 +1717,7 @@ export function ViewerPage() {
 
 									<div className="min-w-0">
 										<h1 className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-											{currentViewer?.entityName ?? 'No entity selected'}
+											{selectedEntity?.entityName ?? 'No entity selected'}
 										</h1>
 										<p className="text-sm text-slate-500 dark:text-slate-400">
 											{entityMeta.typeLabel} - {entityMeta.subtitle}
@@ -1353,13 +1731,13 @@ export function ViewerPage() {
 							<Alert className="mb-6" messages={errorMessages} tone="error" />
 
 							<SendMessageForm
-								canSend={Boolean(currentViewer?.entityName)}
-								entityName={currentViewer?.entityName ?? null}
+								canSend={Boolean(selectedEntity?.entityName)}
+								entityName={selectedEntity?.entityName ?? null}
 								isSubmitting={isActionPending('send')}
-								requiresSession={Boolean(currentViewer?.requiresSession)}
+								requiresSession={Boolean(selectedEntity?.requiresSession)}
 								sendResultMessage={currentViewer?.sendResultMessage ?? null}
 								sendErrorMessages={sendErrorMessages}
-								topicName={currentViewer?.topicName ?? null}
+								topicName={selectedEntity?.topicName ?? null}
 								onSubmit={handleSend}
 								onValidationError={setSendErrorMessages}
 							/>
@@ -1371,18 +1749,18 @@ export function ViewerPage() {
 									</h2>
 									<div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
 										<CopyFullMessageButton
-											message={currentViewer?.displayedMessage ?? null}
-											disabled={!currentViewer?.displayedMessage}
+											message={displayedMessage ?? null}
+											disabled={!displayedMessage}
 										/>
-										<SaveMessageButton message={currentViewer?.displayedMessage} />
+										<SaveMessageButton message={displayedMessage} />
 										<button
 											type="button"
 											aria-label="Clear last received message"
 											title="Clear the displayed received message"
-											disabled={!currentViewer?.displayedMessage || isActionPending('clear-displayed-message')}
+											disabled={!displayedMessage || isActionPending('clear-displayed-message') || isActionPending('settle') || isActionPending('renew-lock')}
 											className={cx(
 												'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[0.6875rem] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
-												!currentViewer?.displayedMessage
+												!displayedMessage
 													? 'cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-600'
 													: 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-slate-700 dark:hover:bg-slate-800',
 											)}
@@ -1393,19 +1771,34 @@ export function ViewerPage() {
 											</span>
 											Clear
 										</button>
-										<div className="inline-flex items-stretch overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+										<div className="inline-flex max-w-full items-stretch overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
 											<input
 												type="text"
-												className="w-44 border-0 bg-transparent px-3 py-1.5 text-xs text-slate-700 transition placeholder:text-slate-400 focus:ring-0 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:text-slate-100 dark:placeholder:text-slate-500 dark:disabled:bg-zinc-950"
+												className="w-44 min-w-0 border-0 bg-transparent px-3 py-1.5 text-xs text-slate-700 transition placeholder:text-slate-400 focus:ring-0 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:text-slate-100 dark:placeholder:text-slate-500 dark:disabled:bg-zinc-950"
 												placeholder="Session ID"
 												value={receiveSessionId}
-												disabled={!currentViewer?.requiresSession}
+												disabled={!selectedEntity?.requiresSession}
 												onChange={(event) => setReceiveSessionId(event.target.value)}
 											/>
+											<div className="relative inline-flex shrink-0 border-l border-slate-200 dark:border-zinc-800">
+												<select
+													aria-label="Receive mode"
+													className="appearance-none whitespace-nowrap border-0 bg-white pl-2 pr-8 text-xs text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-500 disabled:cursor-not-allowed dark:bg-zinc-900 dark:text-slate-100"
+													value={receiveMode}
+													disabled={isActionPending('receive') || isActionPending('settle') || isActionPending('renew-lock')}
+													onChange={(event) => setReceiveMode(event.target.value === 'peekLock' ? 'peekLock' : 'receiveAndDelete')}
+												>
+													<option value="receiveAndDelete">Receive and delete</option>
+													<option value="peekLock">Peek lock</option>
+												</select>
+												<span className="material-icons-round pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-base text-slate-500 dark:text-slate-400" aria-hidden="true">
+													keyboard_arrow_down
+												</span>
+											</div>
 											<button
 												type="button"
-												className="inline-flex items-center gap-1.5 border-l border-slate-200 px-3 py-1.5 text-xs transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:border-zinc-800 dark:hover:bg-zinc-800 disabled:cursor-not-allowed"
-												disabled={isActionPending('receive')}
+												className="inline-flex w-28 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap border-l border-slate-200 px-3 py-1.5 text-xs transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:border-zinc-800 dark:hover:bg-zinc-800 disabled:cursor-not-allowed"
+												disabled={isActionPending('receive') || isActionPending('settle') || isActionPending('renew-lock')}
 												onClick={() => {
 													void handleReceive();
 												}}
@@ -1440,6 +1833,58 @@ export function ViewerPage() {
 									</div>
 								</div>
 
+								{(canSettleDisplayedMessage || displayedLockExpired) && (
+									<div className="flex items-center gap-2 border-b border-slate-200 px-4 py-2 dark:border-slate-800">
+										{canSettleDisplayedMessage && (
+											<span
+												role="timer"
+												aria-label="Time remaining on message lock"
+												title="Time remaining on message lock"
+												className="shrink-0 whitespace-nowrap text-xs text-slate-600 dark:text-slate-300"
+											>
+												<span className="max-sm:sr-only">Lock expires in </span>
+												<span className="font-mono tabular-nums">{lockCountdown}</span>
+											</span>
+										)}
+										{lockNotice && (
+											<div
+												role={displayedLockExpired ? 'status' : 'alert'}
+												title={lockNotice}
+												className={cx(
+													'flex h-8 min-w-0 flex-1 items-center justify-end gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2 text-xs font-medium text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200',
+													displayedLockExpired
+														? 'motion-safe:animate-[settlement-warning-enter_140ms_ease-out]'
+														: '[--settlement-warning-offset:-32px] motion-safe:animate-[settlement-warning-enter_220ms_ease-out]',
+												)}
+											>
+												<span className="material-icons-round shrink-0 text-sm" aria-hidden="true">
+													warning_amber
+												</span>
+												<span className="truncate">{lockNotice}</span>
+												{!displayedLockExpired && (
+													<button
+														type="button"
+														aria-label="Dismiss receive warning"
+														className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-black/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current dark:hover:bg-white/10"
+														onClick={() => setReceiveWarningLock(null)}
+													>
+														<span className="material-icons-round text-sm" aria-hidden="true">close</span>
+													</button>
+												)}
+											</div>
+										)}
+										{canSettleDisplayedMessage && (
+											<div role="group" aria-label="Locked message actions" className="ml-auto flex flex-wrap justify-end gap-2">
+												<SettlementButtons
+													disabled={selectionKey !== null || anyActionPending}
+													onRefreshLock={handleRenewLock}
+													onSettle={handleSettle}
+												/>
+											</div>
+										)}
+									</div>
+								)}
+
 								<div
 									id="lastReceivedMessageContent"
 									ref={receivedContentRef}
@@ -1450,7 +1895,7 @@ export function ViewerPage() {
 									)}
 								>
 									<div className="p-4 lg:p-6">
-									{currentViewer?.displayedMessage ? (
+									{displayedMessage ? (
 										<>
 											<div className="grid gap-4 border-b border-dashed border-slate-200 pb-4 dark:border-slate-800 lg:grid-cols-2 xl:grid-cols-5">
 												<div>
@@ -1458,7 +1903,7 @@ export function ViewerPage() {
 														Enqueued Time
 													</div>
 													<div className="mt-1 font-mono text-xs text-slate-700 dark:text-slate-200">
-														{formatDateTime(currentViewer.displayedMessage.properties.enqueuedTimeUtc)}
+														{formatDateTime(displayedMessage.properties.enqueuedTimeUtc)}
 													</div>
 												</div>
 												<div>
@@ -1466,7 +1911,7 @@ export function ViewerPage() {
 														Message ID
 													</div>
 													<div className="mt-1 font-mono text-xs text-slate-700 dark:text-slate-200">
-														{currentViewer.displayedMessage.properties.messageId}
+														{displayedMessage.properties.messageId}
 													</div>
 												</div>
 												<div>
@@ -1474,7 +1919,7 @@ export function ViewerPage() {
 														Partition Key
 													</div>
 													<div className="mt-1 font-mono text-xs text-slate-700 dark:text-slate-200">
-														{formatNullable(currentViewer.displayedMessage.properties.partitionKey)}
+														{formatNullable(displayedMessage.properties.partitionKey)}
 													</div>
 												</div>
 												<div>
@@ -1482,7 +1927,7 @@ export function ViewerPage() {
 														Session ID
 													</div>
 													<div className="mt-1 font-mono text-xs text-slate-700 dark:text-slate-200">
-														{formatNullable(currentViewer.displayedMessage.properties.sessionId)}
+														{formatNullable(displayedMessage.properties.sessionId)}
 													</div>
 												</div>
 												<div>
@@ -1490,7 +1935,7 @@ export function ViewerPage() {
 														Delivery Count
 													</div>
 													<div className="mt-1 font-mono text-xs text-slate-700 dark:text-slate-200">
-														{currentViewer.displayedMessage.properties.deliveryCount}
+														{displayedMessage.properties.deliveryCount}
 													</div>
 												</div>
 											</div>
@@ -1521,14 +1966,14 @@ export function ViewerPage() {
 
 												<div>
 													{renderApplicationPropertiesTable(
-														currentViewer.displayedMessage.applicationProperties,
+														displayedMessage.applicationProperties,
 														'rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-6 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-950/50 dark:text-slate-400',
 													)}
 												</div>
 											</div>
 
 											<JsonMessageBody
-												body={currentViewer.displayedMessage.body}
+												body={displayedMessage.body}
 												className="mt-6"
 											/>
 										</>
@@ -1628,8 +2073,10 @@ export function ViewerPage() {
 											<span className="material-icons-round animate-spin text-sm text-brand-500">
 												refresh
 											</span>
-											{bulkProgress.operation === 'republish' ? 'Republishing' : 'Dropping'} dead-lettered
-											messages: {bulkProgress.processed} processed, {bulkProgress.failed} failed
+											{bulkProgress.operation === 'republish' ? 'Republishing' : 'Dropping'}
+											{bulkProgress.totalTargets !== undefined
+												? ` loaded messages: ${bulkProgress.processed} of ${bulkProgress.totalTargets} targeted, ${bulkProgress.failed} failed`
+												: ` dead-lettered messages: ${bulkProgress.processed} processed, ${bulkProgress.failed} failed`}
 										</div>
 										<button
 											type="button"
@@ -1663,6 +2110,7 @@ export function ViewerPage() {
 												{displayedMessageRows.map(({ loadIndex, message }) => {
 													const rowKey = createMessageRowKey(message, loadIndex);
 													const isExpanded = expandedRows.has(rowKey);
+													const isLockedByViewer = message.properties.sequenceNumber === lockedSequenceNumber;
 													const deadLetterPropertyRows: Array<[string, string]> = deadLetterMode
 														? [
 															['Dead Letter Reason', formatNullable(message.properties.deadLetterReason)],
@@ -1705,9 +2153,24 @@ export function ViewerPage() {
 														<Fragment key={rowKey}>
 															<tr className={`${MESSAGE_ROW_BASE_CLASS}${showMessageStateFilter && effectiveStateFilter === 'all' && message.properties.state === 'scheduled' ? ' bg-brand-50/60 dark:bg-brand-950/20' : ''}${removingSequenceNumbers.get(message.properties.sequenceNumber) === 'drop' ? ' message-row-dropping' : removingSequenceNumbers.has(message.properties.sequenceNumber) ? ' message-row-removing' : ''}`}>
 																<td className="px-4 py-3">
-																	<div className="font-mono text-xs text-slate-700 dark:text-slate-200">
-																		{message.properties.messageId}
+																	<div className="flex items-center gap-1 font-mono text-xs text-slate-700 dark:text-slate-200">
+																		{isLockedByViewer && (
+																			<span
+																				className="material-icons-round shrink-0 text-sm text-brand-700 dark:text-brand-300"
+																				role="img"
+																				aria-label="Locked by this viewer"
+																				title="Locked by this viewer"
+																			>
+																				lock
+																			</span>
+																		)}
+																		<span>{message.properties.messageId}</span>
 																	</div>
+																	{isLockedByViewer && (
+																		<div className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+																			Lock expires {formatDateTime(displayedMessage?.lockedUntilUtc)} (local time)
+																		</div>
+																	)}
 																</td>
 																{showPartitionKey && (
 																	<td className="col-partition-key px-4 py-3 font-mono text-xs text-slate-700 dark:text-slate-200">
@@ -1871,6 +2334,32 @@ export function ViewerPage() {
 					</main>
 				</div>
 
+				{pendingEntitySwitch && (
+					<PromptDialogShell
+						cancelClassName="mr-auto"
+						title="Settle the locked message before switching"
+						onCancel={cancelEntitySwitch}
+						footerActions={
+							<div className="ml-2 flex flex-wrap gap-2">
+								<SettlementButtons
+									disabled={!canSettleDisplayedMessage || anyActionPending}
+									onSettle={(action) => void finishEntitySwitch(pendingEntitySwitch, action)}
+								/>
+							</div>
+						}
+					>
+						<p className="mb-3 break-words text-sm text-slate-700 dark:text-slate-200">
+							Switch to <strong>{pendingEntitySwitch.name}</strong>
+						</p>
+						<p className="text-sm text-slate-700 dark:text-slate-200">
+							{canSettleDisplayedMessage
+								? 'Choose how to settle the locked message, or cancel to stay on the current queue or subscription.'
+								: 'The message lock expired. Close this dialog to select another queue or subscription.'}
+						</p>
+						<Alert className="mt-3" messages={errorMessages} tone="error" />
+					</PromptDialogShell>
+				)}
+
 				{republishPrompt ? (
 					<RepublishManualIdPrompt
 						messageId={republishPrompt.messageId}
@@ -1879,19 +2368,21 @@ export function ViewerPage() {
 					/>
 				) : null}
 
-				{republishAllConfirmStrategy !== null ? (
-					<RepublishAllConfirmPrompt
-						onCancel={handleRepublishAllCancel}
-						onConfirm={handleRepublishAllConfirm}
-						visibleCount={deadLetterViewer?.messages.length ?? 0}
+				{republishConfirmation !== null ? (
+					<RepublishConfirmPrompt
+						onCancel={handleRepublishCancel}
+						onConfirm={handleRepublishConfirm}
+						target={republishConfirmation.sequenceNumbers === null ? 'all' : 'loaded'}
+						targetCount={republishConfirmation.sequenceNumbers?.length ?? loadedDeadLetterCount}
 					/>
 				) : null}
 
-				{dropConfirmOpen ? (
-					<DropAllConfirmPrompt
-						onCancel={handleDropAllCancel}
-						onConfirm={handleDropAllConfirm}
-						visibleCount={deadLetterViewer?.messages.length ?? 0}
+				{dropConfirmation !== null ? (
+					<DropConfirmPrompt
+						onCancel={handleDropCancel}
+						onConfirm={handleDropConfirm}
+						target={dropConfirmation.sequenceNumbers === null ? 'all' : 'loaded'}
+						targetCount={dropConfirmation.sequenceNumbers?.length ?? loadedDeadLetterCount}
 					/>
 				) : null}
 

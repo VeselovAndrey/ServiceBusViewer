@@ -17,6 +17,8 @@ ServiceBusViewer/
 │
 ├─ src/                                      <-- Application source
 │  ├─ ServiceBusViewer.slnx                  <-- Solution containing the backend, frontend, and AppHost projects
+│  ├─ ServiceBusViewer.Desktop/              <-- Electron shell, desktop packaging, and desktop tests
+│  │  └─ electron/                           <-- Startup settings, window lifecycle, and per-instance backend management
 │  ├─ SolidCode.Aspire.Hosting.ServiceBusViewer/  <-- Reusable Aspire hosting integration package for running the published ServiceBusViewer container
 │  │  └─ README.md                           <-- Package-focused setup and configuration guide for AppHost consumers
 │  │
@@ -27,8 +29,8 @@ ServiceBusViewer/
 │  │  │  │  ├─ SessionState/                 <-- Initial session-state payload for the current browser session
 │  │  │  │  ├─ Connection/                   <-- Connect/disconnect endpoints
 │  │  │  │  ├─ Entities/                     <-- Queue/topic/subscription details endpoints
-│  │  │  │  └─ Viewer/                       <-- Viewer state, receive, refresh, peek-count update, dead-letter refresh, dead-letter republish, dead-letter drop, select, and send endpoints
-│  │  │  └─ Models/                          <-- API-facing models used at the HTTP boundary
+│  │  │  │  └─ Viewer/                       <-- Viewer state, receive (optional receiveMode: receiveAndDelete or peekLock), settle, renew lock, refresh, peek-count update, dead-letter refresh, dead-letter republish, dead-letter drop, select, and send endpoints
+│  │  │  └─ Models/                          <-- API-facing models; viewer responses keep connection fields top-level and group selected-entity data under nullable SelectedEntityView
 │  │  ├─ Configuration/                      <-- Application-owned configuration adapters used by backend consumers
 │  │  │  ├─ ApplicationContainerConfiguration.cs <-- Backend service registration composition
 │  │  │  └─ Settings/                        <-- Environment-backed settings implementations registered by the composition root
@@ -43,7 +45,7 @@ ServiceBusViewer/
 │  │  │     ├─ Dependencies/                 <-- Viewer-owned ports such as session state and Service Bus connection abstractions
 │  │  │     └─ Services/                     <-- Viewer business implementations and internal mapping helpers
 │  │  ├─ Infrastructure/                     <-- Backend infrastructure concerns outside the HTTP/business layers
-│  │  │  ├─ ClientSession/                   <-- Client-session isolation and state scoped to the session cookie
+│  │  │  ├─ ClientSession/                   <-- Server-issued API session cookies, rotation on connect, bounded admission, and idle cleanup
 │  │  │  │  └─ Dependencies/                 <-- Client-session-owned ports for initial session settings
 │  │  │  └─ ServiceBus/                      <-- Azure Service Bus and other technical implementations that satisfy business-defined dependencies
 │  │  └─ Dockerfile                          <-- Multi-stage build for the combined SPA and API container image

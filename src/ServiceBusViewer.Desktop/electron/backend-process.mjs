@@ -25,9 +25,9 @@ function checkPort() {
   });
 }
 
-function probe(route, signal) {
+function probe(route, signal, origin) {
   return new Promise((resolve) => {
-    const request = http.get(`${backendOrigin}${route}`, { signal, agent: false }, (response) => {
+    const request = http.get(`${origin}${route}`, { signal, agent: false }, (response) => {
       response.resume();
       response.once('end', () => resolve(response.statusCode === 200));
       response.once('error', () => resolve(false));
@@ -36,7 +36,7 @@ function probe(route, signal) {
   });
 }
 
-// Dependencies are private test seams; the Electron caller supplies only path options.
+// Dependencies are private test seams.
 export function createBackendProcess(options = {}, dependencies = {}) {
   const launch = dependencies.spawn ?? spawn;
   const available = dependencies.checkPort ?? checkPort;
@@ -51,7 +51,7 @@ export function createBackendProcess(options = {}, dependencies = {}) {
   let stopping;
   let failure;
   let ready = false;
-  let listening = false;
+  let listeningOrigin;
   const listeners = new Set();
 
   function fail(error) {
@@ -118,7 +118,7 @@ export function createBackendProcess(options = {}, dependencies = {}) {
           throw new Error('Desktop backend executable is missing or inaccessible. Run npm run stage in the desktop project and retry.');
         }
         if (failure) throw failure;
-        await available();
+        if (!options.dynamicPort) await available();
         if (failure) throw failure;
         // Desktop startup must not inherit the container-only hosting mode or
         // filters that suppress the owned child's required bind announcement.
@@ -135,7 +135,8 @@ export function createBackendProcess(options = {}, dependencies = {}) {
         environment[hostingLogLevel] = 'Information';
         environment[consoleHostingLogLevel] = 'Information';
         try {
-          child = launch(executable, ['--urls', backendOrigin], {
+          const bindOrigin = options.dynamicPort ? 'http://127.0.0.1:0' : backendOrigin;
+          child = launch(executable, ['--urls', bindOrigin], {
             cwd: directory,
             env: environment,
             shell: false,
@@ -147,18 +148,21 @@ export function createBackendProcess(options = {}, dependencies = {}) {
         }
         closed = new Promise((resolve) => { closeChild = resolve; });
         // Require this child to announce a successful bind before probing HTTP.
-        // That prevents an unrelated listener on port 5277 from looking ready.
-        const bindMessage = `Now listening on: ${backendOrigin}`;
-        let matchedCharacters = 0;
+        // Keep only a bounded tail so split bind announcements can be matched.
+        let tail = '';
         child.stdout.setEncoding('utf8');
         child.stdout.on('data', (chunk) => {
-          // Match across output chunks without retaining or exposing backend logs.
-          for (const character of chunk) {
-            matchedCharacters = character === bindMessage[matchedCharacters]
-              ? matchedCharacters + 1 : character === bindMessage[0] ? 1 : 0;
-            if (matchedCharacters === bindMessage.length) {
-              listening = true;
-              matchedCharacters = 0;
+          if (listeningOrigin) return;
+          const lines = (tail + chunk).split('\n');
+          tail = lines.pop().slice(-80);
+          for (const line of lines) {
+            const match = /^\s*Now listening on: (http:\/\/127\.0\.0\.1:(\d{1,5}))\s*$/.exec(line);
+            if (!match) continue;
+            const port = Number(match[2]);
+            if (options.dynamicPort ? port > 0 && port <= 65535 : match[1] === backendOrigin) {
+              listeningOrigin = match[1];
+              tail = '';
+              break;
             }
           }
         });
@@ -166,14 +170,15 @@ export function createBackendProcess(options = {}, dependencies = {}) {
           fail(new Error('Desktop backend could not be started. Restage the native runtime and check executable permissions.'));
           closeChild();
         });
-        child.once('exit', () => fail(new Error('Desktop backend exited unexpectedly. Check port 5277 availability and restage the native runtime.')));
+        child.once('exit', () => fail(new Error('Desktop backend exited unexpectedly. Restage the native runtime and retry.')));
         child.once('close', closeChild);
         while (!failure) {
           // A listening log alone is insufficient; both application routes must answer.
-          if (listening && await request('/', controller.signal) && await request('/api/session-state', controller.signal)) {
+          if (listeningOrigin && await request('/', controller.signal, listeningOrigin)
+            && await request('/api/session-state', controller.signal, listeningOrigin)) {
             if (!failure && child.exitCode === null && child.signalCode === null) {
               ready = true;
-              return backendOrigin;
+              return listeningOrigin;
             }
           }
           if (!failure) await new Promise((resolve) => setTimeout(resolve, 100));

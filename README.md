@@ -9,12 +9,14 @@ The repository also includes the `SolidCode.Aspire.Hosting.ServiceBusViewer` Asp
 - Automatically browse an Azure namespace when the primary connection has Manage permission, or connect directly to a queue or subscription.
 - Browse queues, topics, subscriptions, entity properties, and subscription filters.
 - Peek and receive messages from queues or topic subscriptions, including session-enabled entities, with a configurable peek count (presets 1-100 or a custom value up to 500) persisted in the browser.
+- **Receive and delete** is the default and removes the message immediately. Choose **Peek lock** to hold the message for the current viewer session. While the lock is valid, the viewer shows a live countdown, marks the matching peeked row **Locked by this viewer**, and lets you complete, abandon, dead-letter, or refresh the lock. On expiry, the message stays visible, the lock controls and marker disappear, and the peeked list refreshes automatically.
 - View the selected entity's dead-lettered messages with their dead-letter reason and source, and refresh the dead-letter list as the queue's contents change.
-- Republish dead-lettered messages to the original entity, one at a time or in bulk, choosing how the republished copy's message id is assigned.
-- Drop dead-lettered messages, one at a time or the entire dead-letter queue with a confirmation, with the affected and failed counts reported for the operation.
+- Republish dead-lettered messages to the original entity, one at a time or in bulk. Bulk republish can target the whole queue or only the messages currently loaded in the viewer, and lets you choose how the copied message's id is assigned. The selected bulk scope is saved in the browser.
+- Drop dead-lettered messages individually or in bulk. Bulk Drop can target the whole queue or only the messages currently loaded in the viewer, with a confirmation and affected and failed counts reported for the operation.
 - View message bodies, system properties, and application properties, with client-side JSON formatting.
 - Copy a received or peeked message body as plain text, or copy the full message as JSON including system and application properties.
 - Send messages to queues or topics with system properties and typed application properties.
+- Desktop allows multiple instances by default. You can select single-instance mode in the [Desktop settings file](src/ServiceBusViewer.Desktop/README.md#instance-mode).
 
 ## Run with Docker
 
@@ -45,19 +47,26 @@ The viewer can be preconfigured with environment variables, but none of them is 
 
 Settings entered on the connection page apply to the current browser session. They do not change the container or host environment variables.
 
-| Environment variable | Purpose | Default |
-| --- | --- | --- |
-| `SERVICEBUSVIEWER_CONNECTION_STRING` | Primary connection used for messages and, for Azure, automatic management discovery. | Local emulator connection string |
-| `SERVICEBUSVIEWER_EMULATOR_MANAGEMENT_CONNECTION_STRING` | Optional emulator-only administration connection used to browse and refresh entities. | Not set |
-| `SERVICEBUSVIEWER_QUEUE_OR_TOPIC_NAME` | Queue to open directly, or parent topic when a subscription is also configured. | Empty |
-| `SERVICEBUSVIEWER_SUBSCRIPTION_NAME` | Optional subscription to open under the configured parent topic. | Not set |
-| `SERVICEBUSVIEWER_SHOW_EMULATOR_CONNECT_HINT` | Controls whether the connect screen shows the emulator connect hint and the insert button. | Shown (hidden only when set to `false`) |
+
+| Environment variable                                                                 | Purpose                                                                                                                                                                       | Default                                 |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| `SERVICEBUSVIEWER_CONNECTION_STRING`                                                 | Primary connection used for messages and, for Azure, automatic management discovery.                                                                                          | Local emulator connection string        |
+| `SERVICEBUSVIEWER_EMULATOR_MANAGEMENT_CONNECTION_STRING`                             | Optional emulator-only administration connection used to browse and refresh entities.                                                                                         | Not set                                 |
+| `SERVICEBUSVIEWER_QUEUE_OR_TOPIC_NAME`                                               | Queue to open directly, or parent topic when a subscription is also configured.                                                                                               | Empty                                   |
+| `SERVICEBUSVIEWER_SUBSCRIPTION_NAME`                                                 | Optional subscription to open under the configured parent topic.                                                                                                              | Not set                                 |
+| `SERVICEBUSVIEWER_SHOW_EMULATOR_CONNECT_HINT`                                        | Controls whether the connect screen shows the emulator connect hint and the insert button.                                                                                    | Shown (hidden only when set to `false`) |
+| `ServiceBusViewer:Cors:AllowedOrigins` / `ServiceBusViewer__Cors__AllowedOrigins__0` | Exact origins allowed to make credentialed cross-origin requests when the API runs in the Development environment. Configure additional origins with `__1`, `__2`, and so on. | No cross-origin origins allowed         |
+
+
+Credentialed CORS is enabled only when `ASPNETCORE_ENVIRONMENT=Development` and at least one origin is configured. For example, configure `ServiceBusViewer__Cors__AllowedOrigins__0=http://localhost:5173` for a local Vite server. Production does not enable CORS. The viewer sends `X-Frame-Options: DENY` to prevent framing.
 
 Automatic entity message-count refresh in the entity menu is configured through the `ServiceBusViewer:EntityCountAutoRefresh` configuration section instead, available from `appsettings.json` or environment variables:
 
-| Configuration key / Environment variable | Purpose | Default |
-| --- | --- | --- |
+
+| Configuration key / Environment variable                                                                | Purpose                                                                                                                 | Default |
+| ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------- |
 | `ServiceBusViewer:EntityCountAutoRefresh:Enabled` / `ServiceBusViewer__EntityCountAutoRefresh__Enabled` | Offers an auto mode on the entity-menu refresh control. The refresh interval is chosen per browser (presets or custom). | `false` |
+
 
 For example, the following command preconfigures namespace browsing for an emulator running on the Docker host:
 
@@ -84,6 +93,7 @@ When the viewer runs directly on the host, use:
 ```text
 Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
+
 ```text
 Endpoint=sb://localhost:5300;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
@@ -93,6 +103,7 @@ When the viewer runs in a container and the emulator runs on the host, use:
 ```text
 Endpoint=sb://host.docker.internal;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
+
 ```text
 Endpoint=sb://host.docker.internal:5300;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
@@ -103,8 +114,20 @@ For a Podman container host, replace `host.docker.internal` above with `host.con
 
 The API keeps viewer state in a server-side bucket identified by the `sbv-session` cookie. Different browser profiles and private browsing sessions have isolated viewer state. 
 Tabs that share the same browser cookie jar also share the same Service Bus Viewer session.
+The server issues session cookies for viewer API requests and replaces the cookie after a successful connect. Sessions expire after one hour of inactivity. Each viewer process admits up to 16 new sessions per minute and keeps up to 128 sessions. When admission is limited, new sessions receive HTTP 429 with a `Retry-After` header. Existing sessions can continue to make requests.
 
 ## Version history
+
+## 1.6.0 (2026-12-13)
+
+- **Security:** The viewer issues browser-session tokens and invalidates the previous token after a successful connection. Only viewer API endpoints allocate sessions. Each process admits up to 16 new sessions per minute and holds up to 128 sessions. Idle sessions expire after one hour and their connections are disposed.
+- **Security:** Credentialed CORS is limited to explicitly configured origins in Development and disabled in Production. The viewer also sends `X-Frame-Options: DENY` to prevent framing.
+- **Added:** **Receive and delete** remains the default for queues and subscriptions. Choose **Peek lock** to hold a message for the current viewer session and complete, abandon, dead-letter, or renew its lock while it is valid.
+- **Added:** A live countdown shows the remaining lock time, and the matching peeked row shows **Locked by this viewer**. On expiry, the received message stays visible, settlement and lock-renewal controls disappear, and the peeked list refreshes automatically. Settlement, release, and expiry clear the row marker.
+- **Added:** Windows and Linux Desktop support multiple instances by default. Each instance starts its own backend on an available loopback port and uses a separate browser session. Set `"instanceMode": "single"` in `desktop-settings.json` beside the executable to bring the existing window forward on subsequent launches.
+- **Added:** Bulk Drop and Republish can target either the entire dead-letter queue or only the messages currently loaded in the viewer. Loaded operations use the captured broker sequence numbers across bounded batches and retain progress and cancellation behavior.
+- **Changed:** Viewer-state API responses now group selected-entity data under a nullable `selectedEntity` object while keeping connection metadata, available entities, and send-result feedback at the top level.
+- **Fixed:** Dead-letter searches now scan up to 1,000 messages and attempt to release unrelated locks when the operation ends or is cancelled. Bulk and legacy ID operations handle messages with duplicate IDs separately and report partial results. If republish sends a copy but cannot confirm removal of the original, it reports the uncertainty and stops without resending.
 
 ## 1.3.0 (2026-11-29)
 
@@ -116,11 +139,6 @@ Tabs that share the same browser cookie jar also share the same Service Bus View
 - **Changed:** Updated the backend, AppHost, and test projects to .NET 11, and moved the container runtime and CI SDK to .NET 11.
 - **Changed:** Added .NET 11 support to the Aspire hosting package while retaining its .NET 10 target.
 - **Changed:** Windows desktop bundles and downloads now use `win-<arch>` names (such as `win-x64`) instead of `win32-<arch>`.
-
-## 1.2.1 (2026-11-13)
-
-- **Added:** GitHub-generated release notes and VirusTotal report links with scan status for each download.
-- **Fixed:** Releases include the Ubuntu 24.04 amd64 `.deb` installer alongside the desktop archives.
 
 See the [full changelog](CHANGELOG.md) for the complete version history.
 

@@ -39,23 +39,37 @@ if (typeof document !== 'undefined') {
 	});
 }
 
-interface PromptDialogShellProps {
-	confirmClassName?: string;
-	confirmDisabled?: boolean;
-	confirmLabel?: string;
+type PromptDialogShellProps = {
+	cancelClassName?: string;
 	description?: string | null;
 	onCancel: () => void;
-	onConfirm: () => void;
 	title: string;
 	children: ReactNode;
-}
+} & (
+	| {
+		footerActions: ReactNode;
+		confirmClassName?: never;
+		confirmDisabled?: never;
+		confirmLabel?: never;
+		onConfirm?: never;
+	}
+	| {
+		footerActions?: never;
+		confirmClassName?: string;
+		confirmDisabled?: boolean;
+		confirmLabel: string;
+		onConfirm: () => void;
+	}
+);
 
 export function PromptDialogShell({
+	cancelClassName = '',
 	children,
 	confirmClassName = 'rounded-lg bg-brand-600 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-brand-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 disabled:cursor-not-allowed disabled:opacity-60',
 	confirmDisabled = false,
-	confirmLabel = 'Republish',
+	confirmLabel,
 	description = null,
+	footerActions,
 	onCancel,
 	onConfirm,
 	title,
@@ -190,23 +204,25 @@ export function PromptDialogShell({
 
 				<div className="p-5">{children}</div>
 
-				<div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50/80 px-5 py-3 dark:border-slate-800 dark:bg-slate-950/40">
+				<div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-slate-50/80 px-5 py-3 dark:border-slate-800 dark:bg-slate-950/40">
 					<button
 						ref={cancelButtonRef}
 						type="button"
-						className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-slate-300 dark:hover:bg-zinc-800"
+						className={`rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-slate-300 dark:hover:bg-zinc-800 ${cancelClassName}`}
 						onClick={onCancel}
 					>
 						Cancel
 					</button>
-					<button
-						type="button"
-						className={confirmClassName}
-						disabled={confirmDisabled}
-						onClick={onConfirm}
-					>
-						{confirmLabel}
-					</button>
+					{onConfirm ? (
+						<button
+							type="button"
+							className={confirmClassName}
+							disabled={confirmDisabled}
+							onClick={onConfirm}
+						>
+							{confirmLabel}
+						</button>
+					) : footerActions}
 				</div>
 			</div>
 		</div>,
@@ -231,6 +247,7 @@ export function RepublishManualIdPrompt({
 	return (
 		<PromptDialogShell
 			confirmDisabled={trimmedValue.length === 0}
+			confirmLabel="Republish"
 			description="The Manual strategy sends the republished copy under the message id you enter here."
 			onCancel={onCancel}
 			onConfirm={() => {
@@ -269,31 +286,43 @@ export function RepublishManualIdPrompt({
 	);
 }
 
-interface RepublishAllConfirmPromptProps {
+interface RepublishConfirmPromptProps {
 	onCancel: () => void;
 	onConfirm: () => void;
-	visibleCount: number;
+	target: 'all' | 'loaded';
+	targetCount: number;
 }
 
-export function RepublishAllConfirmPrompt({
+export function RepublishConfirmPrompt({
 	onCancel,
 	onConfirm,
-	visibleCount,
-}: RepublishAllConfirmPromptProps) {
+	target,
+	targetCount,
+}: RepublishConfirmPromptProps) {
+	const isLoadedTarget = target === 'loaded';
+
 	return (
 		<PromptDialogShell
-			confirmLabel="Republish All"
-			description="This republishes every dead-lettered message in the selected entity's dead-letter queue back to the original entity."
+			confirmLabel={isLoadedTarget ? 'Republish Loaded' : 'Republish All'}
+			description={isLoadedTarget
+				? 'This republishes the dead-lettered messages currently loaded in the viewer back to the original entity. Messages outside that loaded set are left untouched.'
+				: "This republishes every dead-lettered message in the selected entity's dead-letter queue back to the original entity."}
 			onCancel={onCancel}
 			onConfirm={onConfirm}
-			title="Republish all dead-lettered messages?"
+			title={isLoadedTarget ? 'Republish loaded dead-letter messages?' : 'Republish all dead-lettered messages?'}
 		>
-			<p className="text-xs text-slate-500 dark:text-slate-400">
-				{visibleCount} message{visibleCount === 1 ? '' : 's'}{' '}
-				{visibleCount === 1 ? 'is' : 'are'} currently visible. The republish applies
-				to the entire dead-letter queue, including messages beyond the visible
-				page.
-			</p>
+			{isLoadedTarget ? (
+				<p className="text-xs text-slate-500 dark:text-slate-400">
+					Exactly {targetCount} loaded message{targetCount === 1 ? '' : 's'} will be republished. Manual message IDs are unavailable for a multi-message action.
+				</p>
+			) : (
+				<p className="text-xs text-slate-500 dark:text-slate-400">
+					{targetCount} message{targetCount === 1 ? '' : 's'}{' '}
+					{targetCount === 1 ? 'is' : 'are'} currently visible. The republish applies
+					to the entire dead-letter queue, including messages beyond the visible
+					page.
+				</p>
+			)}
 		</PromptDialogShell>
 	);
 }

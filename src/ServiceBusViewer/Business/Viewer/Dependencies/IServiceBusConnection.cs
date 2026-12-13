@@ -1,6 +1,7 @@
 namespace ServiceBusViewer.Business.Viewer.Dependencies;
 
 using ServiceBusViewer.Business.Viewer.Contracts;
+using ServiceBusViewer.Business.Viewer.Contracts.Models;
 using ServiceBusViewer.Business.Viewer.Contracts.ServiceBus;
 
 /// <summary>
@@ -97,12 +98,40 @@ public interface IServiceBusConnection : IAsyncDisposable
 	/// <returns>A task that completes with the outcome summary reporting how many messages were dropped and how many failed and remain in the dead-letter queue.</returns>
 	Task<DeadLetterOperationResult> DropDeadLetterMessagesAsync(EntityId entityId, IReadOnlyCollection<string>? messageIds, long? sequenceNumber, int? maxMessages, CancellationToken cancellationToken);
 
+	/// <summary>Republishes only the dead-lettered messages identified by the requested broker sequence numbers.</summary>
+	/// <param name="entityId">Identifier of the entity whose dead-letter queue is republished from.</param>
+	/// <param name="sequenceNumbers">Exact Service Bus sequence numbers captured from the currently loaded dead-letter message list.</param>
+	/// <param name="strategy">Message id strategy applied to each republished copy.</param>
+	/// <param name="cancellationToken">Optional <seealso cref="CancellationToken"/> to propagate notifications that the operation should be cancelled.</param>
+	/// <returns>A task that completes with the outcome summary for the explicitly selected messages.</returns>
+	Task<DeadLetterOperationResult> RepublishDeadLetterMessagesAsync(EntityId entityId, IReadOnlyCollection<long> sequenceNumbers, RepublishMessageIdStrategy strategy, CancellationToken cancellationToken);
+
+	/// <summary>Permanently deletes only the dead-lettered messages identified by the requested broker sequence numbers.</summary>
+	/// <param name="entityId">Identifier of the entity whose dead-letter queue is dropped from.</param>
+	/// <param name="sequenceNumbers">Exact Service Bus sequence numbers captured from the currently loaded dead-letter message list.</param>
+	/// <param name="cancellationToken">Optional <seealso cref="CancellationToken"/> to propagate notifications that the operation should be cancelled.</param>
+	/// <returns>A task that completes with the outcome summary for the explicitly selected messages.</returns>
+	Task<DeadLetterOperationResult> DropDeadLetterMessagesAsync(EntityId entityId, IReadOnlyCollection<long> sequenceNumbers, CancellationToken cancellationToken);
+
 	/// <summary>Receives the next available message from the requested entity.</summary>
 	/// <param name="entityId">Identifier of the entity to receive from.</param>
 	/// <param name="sessionId">Session id to receive from, or <c>null</c> for non-session receive or next available session.</param>
 	/// <param name="cancellationToken">Optional <seealso cref="CancellationToken"/> to propagate notifications that the operation should be cancelled.</param>
 	/// <returns>A task that completes with the received message or <c>null</c> if none available.</returns>
-	Task<ReceivedMessage?> ReceiveMessageAsync(EntityId entityId, string? sessionId, CancellationToken cancellationToken);
+	Task<ReceivedMessage?> ReceiveMessageAsync(EntityId entityId, string? sessionId, MessageReceiveMode receiveMode, CancellationToken cancellationToken);
+
+	/// <summary>Settles the retained message using the receiver that acquired its lock.</summary>
+	/// <param name="entityId">The entity from which the retained message was received.</param>
+	/// <param name="settlement">The disposition to apply to the message.</param>
+	/// <param name="cancellationToken">The token that cancels the operation.</param>
+	/// <returns><c>true</c> after settlement, or <c>false</c> if the entity has no valid retained lock.</returns>
+	Task<bool> SettleLockedMessageAsync(EntityId entityId, MessageSettlement settlement, CancellationToken cancellationToken);
+
+	/// <summary>Renews the retained message or session lock for the requested entity.</summary>
+	/// <param name="entityId">The entity that owns the retained message.</param>
+	/// <param name="cancellationToken">The token that cancels the operation.</param>
+	/// <returns>The renewed broker expiration, or null if the lock is unavailable.</returns>
+	Task<DateTimeOffset?> RenewLockedMessageAsync(EntityId entityId, CancellationToken cancellationToken);
 
 	/// <summary>Sends a message to the requested entity.</summary>
 	/// <param name="entityId">Identifier of the entity to send to.</param>

@@ -14,7 +14,7 @@ async function fixture(t, { missing, failure, wrongRid, wrongOutput, platform = 
   const desktop = await mkdtemp(path.join(fixtures, 'bundle with spaces-'));
   t.after(() => rm(desktop, { recursive: true, force: true }));
   const target = resolveRuntimeTarget(platform, 'x64');
-  const destination = path.join(desktop, 'out', `ServiceBusViewer-1.2.0-${platform}-x64`);
+  const destination = path.join(desktop, 'out', `ServiceBusViewer-1.2.0-${target.rid}`);
   await mkdir(destination, { recursive: true });
   await writeFile(path.join(destination, 'stale'), 'old delivery');
   for (const file of [...files, 'secrets.env', 'tests/private.test.mjs', 'node_modules/unrelated/index.js']) {

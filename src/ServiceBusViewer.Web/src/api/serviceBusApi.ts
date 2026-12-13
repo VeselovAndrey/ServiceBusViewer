@@ -8,6 +8,7 @@ import type {
 	RepublishDeadLetterRequestDto,
 	RepublishDeadLetterResponseDto,
 	SessionStateDto,
+	SettleAction,
 	SendMessageRequestDto,
 	UpdatePeekMessageCountRequestDto,
 	ViewerState,
@@ -112,6 +113,17 @@ export const serviceBusApi = {
 	receive(request: ReceiveRequestDto) {
 		return requestJson<ViewerState>('/viewer/receive', {
 			body: JSON.stringify(request),
+			method: 'POST',
+		});
+	},
+	settle(action: SettleAction) {
+		return requestJson<ViewerState>('/viewer/settle', {
+			body: JSON.stringify({ action }),
+			method: 'POST',
+		});
+	},
+	renewLock() {
+		return requestJson<ViewerState>('/viewer/renew-lock', {
 			method: 'POST',
 		});
 	},
