@@ -2,6 +2,20 @@
 
 Electron packages the existing React app with a self-contained .NET backend. Bundles need a graphical desktop and native OS libraries, but no checkout, Node.js or installed .NET runtime.
 
+## Instance mode
+
+Desktop runs in multiple-instance mode by default. Each launch starts its own backend on an available loopback port and gets a separate browser session. Browser preferences such as theme last for that instance. Window size is saved across launches.
+
+To use single-instance mode, close all running Desktop instances and create or edit `desktop-settings.json` next to the Desktop executable. On Windows, use the folder containing `ServiceBusViewer.exe`. On Linux, use the folder containing `ServiceBusViewer`. For a `.deb` installation, this is `/opt/servicebusviewer`, which typically requires administrator access to edit. Development launches read the file from `src/ServiceBusViewer.Desktop`.
+
+```json
+{
+  "instanceMode": "single"
+}
+```
+
+Desktop reads the file at startup. In single-instance mode, a second launch brings the existing window forward, the backend uses port 5277, and browser preferences persist. Set `"instanceMode": "multiple"` to switch back. Missing, unreadable, or invalid settings use multiple-instance mode.
+
 ## Build a bundle
 
 Current supported bundle targets are Windows, Linux and macOS. Build natively with matching x64 or arm64 Node.js. Windows can also cross-build Linux.
@@ -74,7 +88,7 @@ Open the DEB in Ubuntu's installer or install it from a terminal (replace `VERSI
 sudo apt install ./ServiceBusViewer-VERSION-linux-x64.deb
 ```
 
-Launch **Service Bus Viewer** from the application menu or run `servicebusviewer`. It installs under `/opt/servicebusviewer`; preferences stay in the user profile. The installer applies Electron's required sandbox permission without changing global settings. The app needs port 5277, broker access and Ubuntu's Electron/.NET libraries. Other Ubuntu releases, Debian derivatives and arm64 are unvalidated installer targets.
+Launch **Service Bus Viewer** from the application menu or run `servicebusviewer`. It installs under `/opt/servicebusviewer`. The installer applies Electron's required sandbox permission without changing global settings. The app needs broker access and Ubuntu's Electron/.NET libraries. Other Ubuntu releases, Debian derivatives and arm64 are unvalidated installer targets.
 
 ## Update the app
 
@@ -105,7 +119,7 @@ The app waits for its backend before showing the UI. API requests stay same-orig
 
 Use an OS supported by both Electron and .NET. See [Electron support](https://github.com/electron/electron#platform-support) and [.NET Linux support](https://learn.microsoft.com/en-us/dotnet/core/install/linux). Linux needs a graphical session plus GTK, NSS, X11/GBM, audio, .NET, timezone, certificate and crypto libraries; see the [.NET Ubuntu dependencies](https://learn.microsoft.com/en-us/dotnet/core/install/linux-ubuntu-install#dependencies). `ldd` can help locate missing libraries but cannot verify GUI startup.
 
-Bundles are unsigned; OS security policy or missing libraries may block launch. Keep system protections enabled. For startup problems, check port 5277 and permissions, then restore the whole bundle or rebuild on a supported host.
+Bundles are unsigned; OS security policy or missing libraries may block launch. Keep system protections enabled. For startup problems, check permissions and, in single-instance mode, port 5277. Restore the whole bundle or rebuild on a supported host if needed.
 
 ## Versioned GitHub Releases
 

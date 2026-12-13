@@ -15,6 +15,7 @@ The repository also includes the `SolidCode.Aspire.Hosting.ServiceBusViewer` Asp
 - View message bodies, system properties, and application properties, with client-side JSON formatting.
 - Copy a received or peeked message body as plain text, or copy the full message as JSON including system and application properties.
 - Send messages to queues or topics with system properties and typed application properties.
+- Desktop allows multiple instances by default. You can select single-instance mode in the [Desktop settings file](src/ServiceBusViewer.Desktop/README.md#instance-mode).
 
 ## Run with Docker
 
@@ -116,14 +117,14 @@ The server issues session cookies for viewer API requests and replaces the cooki
 
 ## Version history
 
-## 1.4.3 (2026-12-12)
+## 1.5.0 (2026-12-13)
 
--  If republish sends a copy but cannot confirm removal of the original, it reports the uncertainty and stops without resending.
 - **Security:** The viewer issues its own browser-session tokens and rotates them after a successful connection. Only viewer API endpoints allocate sessions. The server limits new sessions and disposes idle connections.
 - **Security:** Credentialed CORS is limited to explicitly configured origins in Development and disabled in Production. The viewer also sends `X-Frame-Options: DENY` to prevent framing.
+- **Added:** Windows and Linux Desktop support multiple instances by default. Set `"instanceMode": "single"` in `desktop-settings.json` beside the executable to use a single instance.
 - **Added:** Bulk Drop and Republish can target only the messages currently loaded in the dead-letter viewer, using their captured sequence numbers through bounded batches with progress and cancellation.
 - **Changed:** Viewer-state API responses now group selected-entity data under a nullable `selectedEntity` object while keeping connection metadata, available entities, and send-result feedback at the top level.
-- **Fixed:** Dead-letter searches now scan up to 1,000 messages and attempt to release unrelated locks when the operation ends or is cancelled. Bulk and legacy ID operations handle messages with duplicate IDs separately and report partial results.
+- **Fixed:** Dead-letter searches now scan up to 1,000 messages and attempt to release unrelated locks when the operation ends or is cancelled. Bulk and legacy ID operations handle messages with duplicate IDs separately and report partial results. If republish sends a copy but cannot confirm removal of the original, it reports the uncertainty and stops without resending.
 
 ## 1.3.0 (2026-11-29)
 
